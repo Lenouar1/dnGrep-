@@ -2955,22 +2955,15 @@ namespace dnGREP.Common
         public const string EmptyWordExtractMessage = "Word text extraction returned no text";
         public const string ProtectedViewWordExtractMessage = "Word opened the file in Protected View or blocked by Mark of the Web";
 
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> removableRootCache =
+            new(StringComparer.OrdinalIgnoreCase);
+
         private static T RunSlowMediaIo<T>(string? path, PauseCancelToken pauseCancelToken, Func<T> work)
         {
             pauseCancelToken.WaitWhilePausedOrThrowIfCancellationRequested();
 
-            bool slowMedia;
-            try
-            {
-                slowMedia = ExtractionGuard.Run(() => IsPathOnRemovableDrive(path), pauseCancelToken);
-            }
-            catch (TimeoutException)
-            {
-                // A stalled volume query is treated as slow media so the hash/open itself is also bounded.
-                slowMedia = true;
-            }
-
-            if (!slowMedia)
+            // Classification is cached per drive root. Do not start a timeout task for every file.
+            if (!IsPathOnRemovableDrive(path))
             {
                 return work();
             }
@@ -3001,19 +2994,24 @@ namespace dnGREP.Common
                     return false;
                 }
 
-                DriveInfo drive = new(root);
-                if (drive.DriveType == DriveType.Removable)
-                {
-                    return true;
-                }
-
-                // Some USB flash drives are reported as fixed disks.
-                return UsbVolume.IsUsbRoot(root);
+                return removableRootCache.GetOrAdd(root, ClassifyRemovableRoot);
             }
             catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
             {
                 return false;
             }
+        }
+
+        private static bool ClassifyRemovableRoot(string root)
+        {
+            DriveInfo drive = new(root);
+            if (drive.DriveType == DriveType.Removable)
+            {
+                return true;
+            }
+
+            // Some USB flash drives are reported as fixed disks.
+            return UsbVolume.IsUsbRoot(root);
         }
 
         public static bool AnyPathOnRemovableDrive(IEnumerable<string>? paths, PauseCancelToken pauseCancelToken = default)
@@ -3047,14 +3045,21 @@ namespace dnGREP.Common
                     }
 
                     bool removable;
-                    try
+                    if (removableRootCache.ContainsKey(root))
                     {
-                        removable = ExtractionGuard.Run(() => IsPathOnRemovableDrive(path), pauseCancelToken);
+                        removable = IsPathOnRemovableDrive(path);
                     }
-                    catch (TimeoutException)
+                    else
                     {
-                        // If the volume query stalls, treat it as slow media and keep the search bounded.
-                        removable = true;
+                        try
+                        {
+                            removable = ExtractionGuard.Run(() => IsPathOnRemovableDrive(path), pauseCancelToken);
+                        }
+                        catch (TimeoutException)
+                        {
+                            // If the volume query stalls, treat it as slow media and keep the search bounded.
+                            removable = true;
+                        }
                     }
 
                     if (removable)

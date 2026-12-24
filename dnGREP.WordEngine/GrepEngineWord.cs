@@ -273,16 +273,7 @@ namespace dnGREP.Engines.Word
                     return true;
                 }
 
-                // An empty cache entry is not a successful extract; retry instead of
-                // treating the document as searched with no matches.
-                try
-                {
-                    File.Delete(cacheFilePath);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    logger.Debug(ex, "Could not delete empty Word cache file '{0}'", cacheFilePath);
-                }
+                throw new InvalidOperationException(Utils.EmptyWordExtractMessage);
             }
 
             if (!WordAutomationHost.Instance.IsWordAvailable)
@@ -290,12 +281,17 @@ namespace dnGREP.Engines.Word
                 return false;
             }
 
-            bool markOfTheWeb = Utils.HasMarkOfTheWeb(wordFilePath);
             string docText = WordAutomationHost.Instance.ExtractText(
                 wordFilePath, ApplyStringMap, pauseCancelToken, ExtractionGuard.DefaultTimeout);
 
             if (Utils.IsEmptyExtractedText(docText))
             {
+                bool markOfTheWeb = Utils.HasMarkOfTheWeb(wordFilePath);
+                if (!markOfTheWeb)
+                {
+                    File.WriteAllText(cacheFilePath, docText);
+                }
+
                 string message = markOfTheWeb ? Utils.ProtectedViewWordExtractMessage : Utils.EmptyWordExtractMessage;
                 throw new InvalidOperationException(message);
             }

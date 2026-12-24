@@ -407,15 +407,10 @@ namespace dnGREP.Engines.OpenXml
                     text = ReadCacheFile(cacheFilePath, encoding);
                     if (Utils.IsEmptyExtractedText(text))
                     {
-                        text = string.Empty;
+                        throw new InvalidOperationException(Utils.EmptyWordExtractMessage);
                     }
                 }
                 else
-                {
-                    text = string.Empty;
-                }
-
-                if (Utils.IsEmptyExtractedText(text))
                 {
                     bool applyStringMap = ApplyStringMap;
                     text = ExtractWithTimeout(stream, documentFilePath, pauseCancelToken,
@@ -424,6 +419,13 @@ namespace dnGREP.Engines.OpenXml
                     if (Utils.IsEmptyExtractedText(text))
                     {
                         bool markOfTheWeb = stream == null && Utils.HasMarkOfTheWeb(documentFilePath);
+                        if (!markOfTheWeb && !string.IsNullOrEmpty(cacheFilePath) && !File.Exists(cacheFilePath))
+                        {
+                            // Keep the empty extract so the next search does not reopen the document.
+                            // The file is still reported as an error, not as a successful miss.
+                            WriteCacheText(cacheFilePath, text);
+                        }
+
                         string message = markOfTheWeb ? Utils.ProtectedViewWordExtractMessage : Utils.EmptyWordExtractMessage;
                         throw new InvalidOperationException(message);
                     }
