@@ -42,6 +42,14 @@ namespace dnGREP.Engines.OpenXml
             if (CreatePlainTextFile)
             {
                 cacheFilePath = GetCacheFilePath(new(documentFilePath), null);
+                if (string.IsNullOrEmpty(cacheFilePath))
+                {
+                    logger.Error(Utils.CacheHashFailedMessage + $": '{documentFilePath}'");
+                    return
+                    [
+                        new(documentFilePath, searchPattern, Utils.CacheHashFailedMessage, false)
+                    ];
+                }
             }
 
             return SearchMultiline(documentFilePath, cacheFilePath, null, searchPattern,
@@ -59,6 +67,14 @@ namespace dnGREP.Engines.OpenXml
             if (CreatePlainTextFile)
             {
                 cacheFilePath = GetCacheFilePath(fileData, input);
+                if (string.IsNullOrEmpty(cacheFilePath))
+                {
+                    logger.Error(Utils.CacheHashFailedMessage + $": '{fileData.FullName}'");
+                    return
+                    [
+                        new(fileData.FullName, searchPattern, Utils.CacheHashFailedMessage, false)
+                    ];
+                }
             }
 
             List<GrepSearchResult> result = SearchMultiline(fileData.FullName, cacheFilePath, input, searchPattern,
@@ -88,20 +104,14 @@ namespace dnGREP.Engines.OpenXml
 
             // get the unique filename for this file using SHA256
             // if the same file exists multiple places in the search tree, all will use the same temp file
-            string cacheFileName;
-            HashOption hashOption = GrepSettings.Instance.Get<HashOption>(GrepSettings.Key.CacheFileHashType);
-            if (stream != null)
+            string cacheFileName = stream != null ?
+                Utils.GetPluginCacheFileName(stream, fileData) :
+                Utils.GetPluginCacheFileName(fileData.FullName);
+            if (string.IsNullOrEmpty(cacheFileName))
             {
-                cacheFileName = hashOption == HashOption.SizeTimestamp ?
-                    Utils.GetTempTextFileName(fileData) :
-                    Utils.GetTempTextFileName(stream, fileData.FullName);
+                return string.Empty;
             }
-            else
-            {
-                cacheFileName = hashOption == HashOption.SizeTimestamp ?
-                    Utils.GetTempTextFileName(fileData) :
-                    Utils.GetTempTextFileName(fileData.FullName);
-            }
+
             string cacheFilePath = Path.Combine(cacheFolder, cacheFileName);
             return cacheFilePath;
         }
@@ -121,6 +131,23 @@ namespace dnGREP.Engines.OpenXml
                 return Path.Combine(path ?? string.Empty, fileName);
             }
             return cacheFilePath;
+        }
+
+        private static Stream OpenExtractStream(Stream? stream, string documentFilePath)
+        {
+            if (stream == null)
+            {
+                return File.Open(documentFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            }
+
+            MemoryStream copy = new();
+            if (stream.CanSeek)
+            {
+                stream.Seek(0, SeekOrigin.Begin);
+            }
+            stream.CopyTo(copy);
+            copy.Position = 0;
+            return copy;
         }
 
         private static bool CacheFileExists(string cacheFilePath)
@@ -242,22 +269,22 @@ namespace dnGREP.Engines.OpenXml
             string searchPattern, GrepSearchOption searchOptions, SearchDelegates.DoSearch searchMethod,
             List<GrepSearchResult> searchResults, Encoding encoding, PauseCancelToken pauseCancelToken)
         {
-            Stream? fileStream = null;
             try
             {
                 List<Sheet> sheets;
-                if (CacheFileExists(cacheFilePath))
+                if (!string.IsNullOrEmpty(cacheFilePath) && CacheFileExists(cacheFilePath))
                 {
                     sheets = ReadCacheFilePages(GetCacheFiles(cacheFilePath), encoding);
                 }
                 else
                 {
-                    if (stream == null)
+                    Stream? excelStream = stream;
+                    string excelPath = documentFilePath;
+                    sheets = ExtractionGuard.Run(() =>
                     {
-                        fileStream = File.Open(documentFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                        stream = fileStream;
-                    }
-                    sheets = ExcelReader.ExtractExcelText(stream, pauseCancelToken);
+                        using Stream local = OpenExtractStream(excelStream, excelPath);
+                        return ExcelReader.ExtractExcelText(local, pauseCancelToken);
+                    }, pauseCancelToken);
 
                     int idx = 1;
                     foreach (Sheet sheet in sheets)
@@ -304,31 +331,28 @@ namespace dnGREP.Engines.OpenXml
                 logger.Error(ex, string.Format("Failed to search inside Excel file '{0}'", documentFilePath));
                 searchResults.Add(new GrepSearchResult(documentFilePath, searchPattern, ex.Message, false));
             }
-            finally
-            {
-                fileStream?.Dispose();
-            }
         }
         private void SearchWord(string documentFilePath, string cacheFilePath, Stream? stream,
             string searchPattern, GrepSearchOption searchOptions, SearchDelegates.DoSearch searchMethod,
             List<GrepSearchResult> searchResults, Encoding encoding, PauseCancelToken pauseCancelToken)
         {
-            Stream? fileStream = null;
             try
             {
                 string text;
-                if (CacheFileExists(cacheFilePath))
+                if (!string.IsNullOrEmpty(cacheFilePath) && CacheFileExists(cacheFilePath))
                 {
                     text = ReadCacheFile(cacheFilePath, encoding);
                 }
                 else
                 {
-                    if (stream == null)
+                    Stream? wordStream = stream;
+                    string wordPath = documentFilePath;
+                    bool applyStringMap = ApplyStringMap;
+                    text = ExtractionGuard.Run(() =>
                     {
-                        fileStream = File.Open(documentFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                        stream = fileStream;
-                    }
-                    text = WordReader.ExtractWordText(stream, ApplyStringMap, pauseCancelToken);
+                        using Stream local = OpenExtractStream(wordStream, wordPath);
+                        return WordReader.ExtractWordText(local, applyStringMap, pauseCancelToken);
+                    }, pauseCancelToken);
 
                     if (!string.IsNullOrEmpty(cacheFilePath) && !File.Exists(cacheFilePath))
                     {
@@ -366,32 +390,29 @@ namespace dnGREP.Engines.OpenXml
                 logger.Error(ex, string.Format("Failed to search inside Word file '{0}'", documentFilePath));
                 searchResults.Add(new GrepSearchResult(documentFilePath, searchPattern, ex.Message, false));
             }
-            finally
-            {
-                fileStream?.Dispose();
-            }
         }
 
         private void SearchPowerPoint(string documentFilePath, string cacheFilePath, Stream? stream,
             string searchPattern, GrepSearchOption searchOptions, SearchDelegates.DoSearch searchMethod,
             List<GrepSearchResult> searchResults, Encoding encoding, PauseCancelToken pauseCancelToken)
         {
-            Stream? fileStream = null;
             try
             {
                 List<Sheet> slides;
-                if (CacheFileExists(cacheFilePath))
+                if (!string.IsNullOrEmpty(cacheFilePath) && CacheFileExists(cacheFilePath))
                 {
                     slides = ReadCacheFilePages(GetCacheFiles(cacheFilePath), encoding);
                 }
                 else
                 {
-                    if (stream == null)
+                    Stream? slideStream = stream;
+                    string slidePath = documentFilePath;
+                    bool applyStringMap = ApplyStringMap;
+                    slides = ExtractionGuard.Run(() =>
                     {
-                        fileStream = File.Open(documentFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                        stream = fileStream;
-                    }
-                    slides = PowerPointReader.ExtractPowerPointText(stream, ApplyStringMap, pauseCancelToken);
+                        using Stream local = OpenExtractStream(slideStream, slidePath);
+                        return PowerPointReader.ExtractPowerPointText(local, applyStringMap, pauseCancelToken);
+                    }, pauseCancelToken);
 
                     if (!string.IsNullOrEmpty(cacheFilePath))
                     {
@@ -442,10 +463,6 @@ namespace dnGREP.Engines.OpenXml
             {
                 logger.Error(ex, string.Format("Failed to search inside PowerPoint file '{0}'", documentFilePath));
                 searchResults.Add(new GrepSearchResult(documentFilePath, searchPattern, ex.Message, false));
-            }
-            finally
-            {
-                fileStream?.Dispose();
             }
         }
 

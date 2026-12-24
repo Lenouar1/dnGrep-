@@ -2782,6 +2782,8 @@ namespace dnGREP.Common
             return 0xEF == b1 && 0xBB == b2 && 0xBF == b3;
         }
 
+        public const string CacheHashFailedMessage = "Failed to hash the file for the extracted-text cache";
+
         public static string GetTempTextFileName(string filePath, bool shortName = false)
         {
             if (!string.IsNullOrEmpty(filePath))
@@ -2792,7 +2794,15 @@ namespace dnGREP.Common
                     fileName = GetUniqueString(fileName) + Path.GetExtension(fileName);
                 }
 
-                return string.Concat(fileName, "_", HashSHA256(filePath), ".txt");
+                string hash = HashSHA256(filePath);
+                if (string.IsNullOrEmpty(hash))
+                {
+                    // A failed hash must not become "{name}_.txt"; that name is shared by every
+                    // unreadable file with the same leaf name.
+                    return string.Empty;
+                }
+
+                return string.Concat(fileName, "_", hash, ".txt");
             }
             return string.Empty;
         }
@@ -2806,7 +2816,13 @@ namespace dnGREP.Common
                     fileName = GetUniqueString(fileName) + Path.GetExtension(fileName);
                 }
 
-                return string.Concat(Path.GetFileName(fileName), "_", HashSHA256(stream), ".txt");
+                string hash = HashSHA256(stream);
+                if (string.IsNullOrEmpty(hash))
+                {
+                    return string.Empty;
+                }
+
+                return string.Concat(Path.GetFileName(fileName), "_", hash, ".txt");
             }
             return string.Empty;
         }
@@ -2822,6 +2838,134 @@ namespace dnGREP.Common
             {
                 return string.Empty;
             }
+        }
+
+        /// <summary>
+        /// True when plugin cache keys should use file size and last-write time.
+        /// Removable drives skip the full-file hash so a cache lookup does not reread the stick.
+        /// </summary>
+        public static bool UseSizeTimestampHash(string? filePath)
+        {
+            HashOption hashOption = GrepSettings.Instance.Get<HashOption>(GrepSettings.Key.CacheFileHashType);
+            if (hashOption == HashOption.SizeTimestamp)
+            {
+                return true;
+            }
+
+            return IsPathOnRemovableDrive(filePath);
+        }
+
+        /// <summary>
+        /// Builds a plugin cache file name. Returns empty when a required full-file hash fails.
+        /// </summary>
+        public static string GetPluginCacheFileName(string filePath, bool shortName = false)
+        {
+            if (string.IsNullOrEmpty(filePath))
+            {
+                return string.Empty;
+            }
+
+            if (UseSizeTimestampHash(filePath))
+            {
+                return GetTempTextFileName(new FileData(filePath), shortName);
+            }
+
+            return GetTempTextFileName(filePath, shortName);
+        }
+
+        /// <summary>
+        /// Builds a plugin cache file name for an archive entry stream.
+        /// Returns empty when a required full-file hash fails.
+        /// </summary>
+        public static string GetPluginCacheFileName(Stream? stream, FileData fileData, bool shortName = false)
+        {
+            if (fileData == null)
+            {
+                return string.Empty;
+            }
+
+            if (stream == null || UseSizeTimestampHash(fileData.FullName))
+            {
+                return GetTempTextFileName(fileData, shortName);
+            }
+
+            return GetTempTextFileName(stream, fileData.FullName, shortName);
+        }
+
+        public static bool IsPathOnRemovableDrive(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return false;
+            }
+
+            try
+            {
+                string fileSystemPath = path;
+                int archiveSeparator = fileSystemPath.IndexOf(ArchiveDirectory.ArchiveSeparator, StringComparison.Ordinal);
+                if (archiveSeparator >= 0)
+                {
+                    fileSystemPath = fileSystemPath[..archiveSeparator];
+                }
+
+                string fullPath = Path.GetFullPath(fileSystemPath);
+                string? root = Path.GetPathRoot(fullPath);
+                if (string.IsNullOrEmpty(root))
+                {
+                    return false;
+                }
+
+                DriveInfo drive = new(root);
+                return drive.DriveType == DriveType.Removable;
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                return false;
+            }
+        }
+
+        public static bool AnyPathOnRemovableDrive(IEnumerable<string>? paths)
+        {
+            if (paths == null)
+            {
+                return false;
+            }
+
+            HashSet<string> checkedRoots = new(StringComparer.OrdinalIgnoreCase);
+            foreach (string path in paths)
+            {
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    string fileSystemPath = path;
+                    int archiveSeparator = fileSystemPath.IndexOf(ArchiveDirectory.ArchiveSeparator, StringComparison.Ordinal);
+                    if (archiveSeparator >= 0)
+                    {
+                        fileSystemPath = fileSystemPath[..archiveSeparator];
+                    }
+
+                    string? root = Path.GetPathRoot(Path.GetFullPath(fileSystemPath));
+                    if (string.IsNullOrEmpty(root) || !checkedRoots.Add(root))
+                    {
+                        continue;
+                    }
+
+                    if (IsPathOnRemovableDrive(path))
+                    {
+                        return true;
+                    }
+                }
+                catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+                {
+                    // skip paths whose drive cannot be classified
+                }
+            }
+
+            return false;
         }
 
         public static string HashSHA256(Stream stream)

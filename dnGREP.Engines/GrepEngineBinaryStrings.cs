@@ -58,10 +58,12 @@ namespace dnGREP.Engines
         {
             try
             {
-                HashOption hashOption = GrepSettings.Instance.Get<HashOption>(GrepSettings.Key.CacheFileHashType);
-                string cacheFileName = hashOption == HashOption.SizeTimestamp ?
-                    Utils.GetTempTextFileName(new FileData(filePath)) :
-                    Utils.GetTempTextFileName(filePath);
+                string cacheFileName = Utils.GetPluginCacheFileName(filePath);
+                if (string.IsNullOrEmpty(cacheFileName))
+                {
+                    logger.Error(Utils.CacheHashFailedMessage + $": '{filePath}'");
+                    return [new(filePath, searchPattern, Utils.CacheHashFailedMessage, false)];
+                }
 
                 using FileStream input = new(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.SequentialScan);
                 return SearchStrings(input, filePath, GetCacheFilePath(cacheFileName),
@@ -87,10 +89,12 @@ namespace dnGREP.Engines
             {
                 string fileName = Path.GetFileName(fileData.FullName);
 
-                HashOption hashOption = GrepSettings.Instance.Get<HashOption>(GrepSettings.Key.CacheFileHashType);
-                string cacheFileName = hashOption == HashOption.SizeTimestamp ?
-                    Utils.GetTempTextFileName(fileData) :
-                    Utils.GetTempTextFileName(input, fileName);
+                string cacheFileName = Utils.GetPluginCacheFileName(input, fileData);
+                if (string.IsNullOrEmpty(cacheFileName))
+                {
+                    logger.Error(Utils.CacheHashFailedMessage + $": '{fileData.FullName}'");
+                    return [new(fileData.FullName, searchPattern, Utils.CacheHashFailedMessage, false)];
+                }
 
                 if (input.CanSeek)
                 {

@@ -63,10 +63,15 @@ namespace dnGREP.Engines.Pdf
 
             // get the unique filename for this file using SHA256
             // if the same file exists multiple places in the search tree, all will use the same temp file
-            HashOption hashOption = GrepSettings.Instance.Get<HashOption>(GrepSettings.Key.CacheFileHashType);
-            string cacheFileName = hashOption == HashOption.SizeTimestamp ?
-                Utils.GetTempTextFileName(new FileData(pdfFile), true) :
-                Utils.GetTempTextFileName(pdfFile, true);
+            string cacheFileName = Utils.GetPluginCacheFileName(pdfFile, true);
+            if (string.IsNullOrEmpty(cacheFileName))
+            {
+                logger.Error(Utils.CacheHashFailedMessage + $": '{pdfFile}'");
+                return
+                [
+                    new(pdfFile, searchPattern, Utils.CacheHashFailedMessage, false)
+                ];
+            }
             string cacheFilePath = Path.Combine(cacheFolder, cacheFileName);
             ExtractTextResults extracted;
             try
@@ -113,10 +118,15 @@ namespace dnGREP.Engines.Pdf
 
             // get the unique filename for this file using SHA256
             // if the same file exists multiple places in the search tree, all will use the same temp file
-            HashOption hashOption = GrepSettings.Instance.Get<HashOption>(GrepSettings.Key.CacheFileHashType);
-            string cacheFileName = hashOption == HashOption.SizeTimestamp ?
-                Utils.GetTempTextFileName(fileData, true) :
-                Utils.GetTempTextFileName(input, fileName, true);
+            string cacheFileName = Utils.GetPluginCacheFileName(input, fileData, true);
+            if (string.IsNullOrEmpty(cacheFileName))
+            {
+                logger.Error(Utils.CacheHashFailedMessage + $": '{fileData.FullName}'");
+                return
+                [
+                    new(fileData.FullName, searchPattern, Utils.CacheHashFailedMessage, false)
+                ];
+            }
             string cacheFilePath = Path.Combine(cacheFolder, cacheFileName);
 
             List<GrepSearchResult> results = [];

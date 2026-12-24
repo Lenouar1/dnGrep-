@@ -154,6 +154,8 @@ namespace dnGREP.Common
 
         public static TimeSpan MatchTimeout { get; private set; } = TimeSpan.FromSeconds(4);
 
+        public const int RemovableDriveMaxParallelism = 2;
+
         public static void Initialize()
         {
             double seconds = GrepSettings.Instance.Get<double>(GrepSettings.Key.MatchTimeout);
@@ -254,7 +256,8 @@ namespace dnGREP.Common
             processedFilesCount = 0;
             foundFilesCount = 0;
 
-            int maxParallel = GrepSettings.Instance.Get<int>(GrepSettings.Key.MaxDegreeOfParallelism);
+            int maxParallel = GetSearchMaxDegreeOfParallelism(
+                GrepSettings.Instance.Get<int>(GrepSettings.Key.MaxDegreeOfParallelism), files);
             int counter = 0, highWater = 0;
 
             try
@@ -263,7 +266,7 @@ namespace dnGREP.Common
                 {
                     ParallelOptions po = new()
                     {
-                        MaxDegreeOfParallelism = maxParallel == -1 ? -1 : Math.Max(1, maxParallel),
+                        MaxDegreeOfParallelism = maxParallel,
                         CancellationToken = pauseCancelToken.CancellationToken
                     };
                     Parallel.ForEach(files, po, f => Search(f, searchType, searchPattern, searchOptions,
@@ -338,7 +341,8 @@ namespace dnGREP.Common
             processedFilesCount = 0;
             foundFilesCount = 0;
 
-            int maxParallel = GrepSettings.Instance.Get<int>(GrepSettings.Key.MaxDegreeOfParallelism);
+            int maxParallel = GetSearchMaxDegreeOfParallelism(
+                GrepSettings.Instance.Get<int>(GrepSettings.Key.MaxDegreeOfParallelism), files);
             int counter = 0, highWater = 0;
 
             try
@@ -347,7 +351,7 @@ namespace dnGREP.Common
                 {
                     ParallelOptions po = new()
                     {
-                        MaxDegreeOfParallelism = maxParallel == -1 ? -1 : Math.Max(1, maxParallel),
+                        MaxDegreeOfParallelism = maxParallel,
                         CancellationToken = pauseCancelToken.CancellationToken
                     };
                     Parallel.ForEach(files, po, f => SearchMultiple(f, searchType, searchPatterns, searchOptions,
@@ -447,6 +451,35 @@ namespace dnGREP.Common
                 GrepEngineFactory.UnloadEngines();
             }
             return [.. searchResults];
+        }
+
+        /// <summary>
+        /// Resolves parallel search width. Removable drives are capped at
+        /// <see cref="RemovableDriveMaxParallelism"/> even when the global setting is unbounded.
+        /// </summary>
+        public static int GetSearchMaxDegreeOfParallelism(int configuredMax, IEnumerable<string>? files)
+        {
+            int maxParallel = configuredMax == -1 ? -1 : Math.Max(1, configuredMax);
+            if (Utils.AnyPathOnRemovableDrive(files) &&
+                (maxParallel < 0 || maxParallel > RemovableDriveMaxParallelism))
+            {
+                maxParallel = RemovableDriveMaxParallelism;
+            }
+
+            return maxParallel;
+        }
+
+        /// <summary>
+        /// Caps parallelism when the search includes a removable drive.
+        /// </summary>
+        public static int CapParallelismForRemovableDrive(int maxParallel, bool includesRemovableDrive)
+        {
+            if (includesRemovableDrive && (maxParallel < 0 || maxParallel > RemovableDriveMaxParallelism))
+            {
+                return RemovableDriveMaxParallelism;
+            }
+
+            return maxParallel;
         }
 
         private void AddSearchResult(GrepSearchResult result)
