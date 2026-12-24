@@ -43,8 +43,8 @@ namespace dnGREP.Engines.OpenXml
             using (WordprocessingDocument doc = WordprocessingDocument.Open(stream, false))
             {
                 var body = doc.MainDocumentPart?.Document?.Body;
-                var docStyles = doc.MainDocumentPart?.StyleDefinitionsPart?.Styles?
-                    .Where(r => r is Style).Select(r => r as Style);
+                IEnumerable<Style?> docStyles = doc.MainDocumentPart?.StyleDefinitionsPart?.Styles?
+                    .Where(r => r is Style).Select(r => r as Style) ?? [];
                 var sectionMap = GetSectionMap(body);
                 SectionProperties sectionProperties = sectionMap.Peek().Item2 ?? new();
                 SectionProperties lastSectionProps = sectionMap.Last().Item2;
@@ -56,7 +56,7 @@ namespace dnGREP.Engines.OpenXml
                     wlm = new WordListManager(doc.MainDocumentPart.NumberingDefinitionsPart.Numbering);
                 }
 
-                if (body != null && docStyles != null)
+                if (body != null)
                 {
                     ExtractState extractState = new();
                     ExtractText(doc, body, docStyles, sectionMap, ref sectionProperties, completedReferences, wlm, sb, extractState, pauseCancelToken);

@@ -186,6 +186,18 @@ namespace Tests
         }
 
         [Fact]
+        public void DocxWithoutStylesStillExtractsBodyText()
+        {
+            WordReader.Initialize();
+
+            string path = Path.Combine(tempFolder, "no-styles.docx");
+            WriteBodyDocumentWithoutStyles(path, "VISIBLE_BODY_TEXT");
+
+            string text = Extract(path);
+            Assert.Contains("VISIBLE_BODY_TEXT", text);
+        }
+
+        [Fact]
         public void ParallelTableExtractionKeepsCellsOnTheSameRow()
         {
             WordReader.Initialize();
@@ -228,6 +240,41 @@ namespace Tests
                 .FirstOrDefault(line => line.Contains(left, StringComparison.Ordinal));
             Assert.False(string.IsNullOrEmpty(row), "Expected a table row containing " + left);
             Assert.Contains(right, row);
+        }
+
+        private static void WriteBodyDocumentWithoutStyles(string path, string bodyText)
+        {
+            using FileStream file = File.Create(path);
+            using ZipArchive zip = new(file, ZipArchiveMode.Create);
+
+            WriteEntry(zip, "[Content_Types].xml",
+                """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                  <Default Extension="xml" ContentType="application/xml"/>
+                  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+                </Types>
+                """);
+
+            WriteEntry(zip, "_rels/.rels",
+                """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+                </Relationships>
+                """);
+
+            WriteEntry(zip, "word/document.xml",
+                $"""
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                  <w:body>
+                    <w:p><w:r><w:t>{bodyText}</w:t></w:r></w:p>
+                    <w:sectPr/>
+                  </w:body>
+                </w:document>
+                """);
         }
 
         private static void WriteTableDocument(string path, string left, string right)

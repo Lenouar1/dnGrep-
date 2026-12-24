@@ -405,12 +405,15 @@ namespace dnGREP.Engines.OpenXml
                 if (!string.IsNullOrEmpty(cacheFilePath) && CacheFileExists(cacheFilePath))
                 {
                     text = ReadCacheFile(cacheFilePath, encoding);
-                    if (Utils.IsEmptyExtractedText(text))
-                    {
-                        throw new InvalidOperationException(Utils.EmptyWordExtractMessage);
-                    }
                 }
                 else
+                {
+                    text = string.Empty;
+                }
+
+                // An empty cache entry is not proof the document has no body text. A previous
+                // extract could have skipped the body, so retry instead of reporting a miss.
+                if (Utils.IsEmptyExtractedText(text))
                 {
                     bool applyStringMap = ApplyStringMap;
                     text = ExtractWithTimeout(stream, documentFilePath, pauseCancelToken,
@@ -430,7 +433,7 @@ namespace dnGREP.Engines.OpenXml
                         throw new InvalidOperationException(message);
                     }
 
-                    if (!string.IsNullOrEmpty(cacheFilePath) && !File.Exists(cacheFilePath))
+                    if (!string.IsNullOrEmpty(cacheFilePath))
                     {
                         WriteCacheText(cacheFilePath, text);
                     }

@@ -272,18 +272,11 @@ namespace dnGREP.Engines.Word
                 {
                     return true;
                 }
-
-                throw new InvalidOperationException(Utils.EmptyWordExtractMessage);
             }
 
-            string failurePath = cacheFilePath + ".failed";
-            if (File.Exists(failurePath))
-            {
-                string previousFailure = File.ReadAllText(failurePath);
-                throw new InvalidOperationException(string.IsNullOrWhiteSpace(previousFailure)
-                    ? Resources.Error_DocumentReadFailed
-                    : previousFailure);
-            }
+            // A remembered .failed sidecar must not skip extraction. The earlier failure may
+            // have been a transient USB copy or Word open, and the text can still be in the file.
+            TryDeleteFile(cacheFilePath + ".failed");
 
             if (!WordAutomationHost.Instance.IsWordAvailable)
             {
@@ -311,36 +304,15 @@ namespace dnGREP.Engines.Word
                     {
                         File.WriteAllText(cacheFilePath, docText);
                     }
-                    else
-                    {
-                        File.WriteAllText(failurePath, message);
-                    }
 
                     throw new InvalidOperationException(message);
                 }
 
                 File.WriteAllText(cacheFilePath, docText);
-                TryDeleteFile(failurePath);
                 return File.Exists(cacheFilePath);
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not TimeoutException)
             {
-                if (ex is InvalidOperationException &&
-                    (ex.Message == Utils.ProtectedViewWordExtractMessage ||
-                     ex.Message == Utils.EmptyWordExtractMessage))
-                {
-                    throw;
-                }
-
-                try
-                {
-                    File.WriteAllText(failurePath, ex.Message);
-                }
-                catch (Exception writeEx) when (writeEx is IOException or UnauthorizedAccessException)
-                {
-                    logger.Debug(writeEx, "Could not write Word failure cache '{0}'", failurePath);
-                }
-
                 throw;
             }
             finally
