@@ -276,28 +276,110 @@ namespace dnGREP.Engines.Word
                 throw new InvalidOperationException(Utils.EmptyWordExtractMessage);
             }
 
+            string failurePath = cacheFilePath + ".failed";
+            if (File.Exists(failurePath))
+            {
+                string previousFailure = File.ReadAllText(failurePath);
+                throw new InvalidOperationException(string.IsNullOrWhiteSpace(previousFailure)
+                    ? Resources.Error_DocumentReadFailed
+                    : previousFailure);
+            }
+
             if (!WordAutomationHost.Instance.IsWordAvailable)
             {
                 return false;
             }
 
-            string docText = WordAutomationHost.Instance.ExtractText(
-                wordFilePath, ApplyStringMap, pauseCancelToken, ExtractionGuard.DefaultTimeout);
-
-            if (Utils.IsEmptyExtractedText(docText))
+            string extractPath = wordFilePath;
+            string? localCopy = null;
+            try
             {
-                bool markOfTheWeb = Utils.HasMarkOfTheWeb(wordFilePath);
-                if (!markOfTheWeb)
+                if (Utils.IsPathOnRemovableDrive(wordFilePath))
                 {
-                    File.WriteAllText(cacheFilePath, docText);
+                    localCopy = CopyRemovableDocumentToLocalTemp(wordFilePath);
+                    extractPath = localCopy;
                 }
 
-                string message = markOfTheWeb ? Utils.ProtectedViewWordExtractMessage : Utils.EmptyWordExtractMessage;
-                throw new InvalidOperationException(message);
-            }
+                string docText = WordAutomationHost.Instance.ExtractText(
+                    extractPath, ApplyStringMap, pauseCancelToken, ExtractionGuard.DefaultTimeout);
 
-            File.WriteAllText(cacheFilePath, docText);
-            return File.Exists(cacheFilePath);
+                if (Utils.IsEmptyExtractedText(docText))
+                {
+                    bool markOfTheWeb = Utils.HasMarkOfTheWeb(wordFilePath);
+                    string message = markOfTheWeb ? Utils.ProtectedViewWordExtractMessage : Utils.EmptyWordExtractMessage;
+                    if (!markOfTheWeb)
+                    {
+                        File.WriteAllText(cacheFilePath, docText);
+                    }
+                    else
+                    {
+                        File.WriteAllText(failurePath, message);
+                    }
+
+                    throw new InvalidOperationException(message);
+                }
+
+                File.WriteAllText(cacheFilePath, docText);
+                TryDeleteFile(failurePath);
+                return File.Exists(cacheFilePath);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException and not TimeoutException)
+            {
+                if (ex is InvalidOperationException &&
+                    (ex.Message == Utils.ProtectedViewWordExtractMessage ||
+                     ex.Message == Utils.EmptyWordExtractMessage))
+                {
+                    throw;
+                }
+
+                try
+                {
+                    File.WriteAllText(failurePath, ex.Message);
+                }
+                catch (Exception writeEx) when (writeEx is IOException or UnauthorizedAccessException)
+                {
+                    logger.Debug(writeEx, "Could not write Word failure cache '{0}'", failurePath);
+                }
+
+                throw;
+            }
+            finally
+            {
+                if (localCopy != null)
+                {
+                    TryDeleteFile(localCopy);
+                }
+            }
+        }
+
+        private static string CopyRemovableDocumentToLocalTemp(string wordFilePath)
+        {
+            string tempFolder = Path.Combine(Utils.GetTempFolder(), "dnGREP-Word");
+            Directory.CreateDirectory(tempFolder);
+            string localCopy = Path.Combine(tempFolder,
+                Path.GetFileNameWithoutExtension(wordFilePath) + "_" +
+                Path.GetFileNameWithoutExtension(Path.GetRandomFileName()) +
+                Path.GetExtension(wordFilePath));
+
+            // Copy the file bytes only. Leaving Zone.Identifier behind avoids a Protected View
+            // open from the stick, and Word then reads a local file instead of USB.
+            File.Copy(wordFilePath, localCopy, overwrite: true);
+            return localCopy;
+        }
+
+        private static void TryDeleteFile(string path)
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.Debug(ex, "Could not delete temporary Word file '{0}'", path);
+            }
         }
 
         public bool Replace(string sourceFile, string destinationFile, string searchPattern, string replacePattern, SearchType searchType,

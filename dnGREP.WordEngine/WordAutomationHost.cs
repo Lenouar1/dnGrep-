@@ -173,7 +173,12 @@ namespace dnGREP.Engines.Word
                     catch (Exception ex)
                     {
                         job.Error = ex;
-                        isLoaded = false;
+                        // A single bad document must not tear down Word. Reloading WINWORD
+                        // for every failed .doc is what made .doc search crawl.
+                        if (IsWordAutomationBroken(ex))
+                        {
+                            isLoaded = false;
+                        }
                     }
                     finally
                     {
@@ -209,13 +214,23 @@ namespace dnGREP.Engines.Word
                     throw new InvalidOperationException("Document read failed");
                 }
 
-                if (IsProtectedViewDocument(wordDocument) || HasProtectedViewWindows())
+                if (IsProtectedViewDocument(wordDocument))
                 {
                     throw new InvalidOperationException(Utils.ProtectedViewWordExtractMessage);
                 }
 
-                object? range = GetProperty(wordDocument, "Content");
-                object? text = range != null ? GetProperty(range, "Text") : null;
+                object? range;
+                object? text;
+                try
+                {
+                    range = GetProperty(wordDocument, "Content");
+                    text = range != null ? GetProperty(range, "Text") : null;
+                }
+                catch (Exception ex) when (HasProtectedViewWindows())
+                {
+                    throw new InvalidOperationException(Utils.ProtectedViewWordExtractMessage, ex);
+                }
+
                 string docText = Utils.CleanLineBreaks(text?.ToString() ?? string.Empty);
 
                 if (applyStringMap)
@@ -248,6 +263,90 @@ namespace dnGREP.Engines.Word
                         logger.Debug(ex, "Failed to release Word document COM object");
                     }
                 }
+
+                CloseProtectedViewWindows();
+            }
+        }
+
+        private static bool IsWordAutomationBroken(Exception ex)
+        {
+            for (Exception? current = ex; current != null; current = current.InnerException)
+            {
+                if (current is InvalidCastException)
+                {
+                    return true;
+                }
+
+                if (current is COMException comException && IsRpcFailure(comException.ErrorCode))
+                {
+                    return true;
+                }
+
+                if (current is InvalidOperationException &&
+                    current.Message.Contains("Failed to load Microsoft Word", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool IsRpcFailure(int errorCode)
+        {
+            uint hr = unchecked((uint)errorCode);
+            return hr is 0x80010108 or 0x800706BA or 0x800706BE or 0x800706BF or 0x80010012 or 0x800401FD or 0x80080005;
+        }
+
+        private void CloseProtectedViewWindows()
+        {
+            if (wordApplication == null)
+            {
+                return;
+            }
+
+            try
+            {
+                object? windows = GetProperty(wordApplication, "ProtectedViewWindows");
+                if (windows == null)
+                {
+                    return;
+                }
+
+                int count = Convert.ToInt32(GetProperty(windows, "Count"));
+                for (int i = count; i >= 1; i--)
+                {
+                    object? window = windows.GetType().InvokeMember("Item", BindingFlags.InvokeMethod,
+                        null, windows, [i]);
+                    if (window == null)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        window.GetType().InvokeMember("Close", BindingFlags.InvokeMethod, null, window, []);
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.Debug(ex, "Failed to close a Word Protected View window");
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            Marshal.ReleaseComObject(window);
+                        }
+                        catch (Exception ex)
+                        {
+                            logger.Debug(ex, "Failed to release a Protected View window");
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.Debug(ex, "Could not close Word Protected View windows");
             }
         }
 
