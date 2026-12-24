@@ -100,6 +100,28 @@ namespace Tests
         }
 
         [Fact]
+        public void EmptyExtractedTextIsNotASuccessfulWordResult()
+        {
+            Assert.True(Utils.IsEmptyExtractedText(null));
+            Assert.True(Utils.IsEmptyExtractedText(""));
+            Assert.True(Utils.IsEmptyExtractedText(" \r\n\t"));
+            Assert.False(Utils.IsEmptyExtractedText("found"));
+        }
+
+        [Fact]
+        public void EnumerationFailuresAreRecordedAndDrained()
+        {
+            EnumerationFailures.Clear();
+            EnumerationFailures.Record(@"E:\docs", 5, "Access denied");
+
+            IReadOnlyList<EnumerationFailures.Failure> failures = EnumerationFailures.Drain();
+            Assert.Single(failures);
+            Assert.Equal(@"E:\docs", failures[0].Path);
+            Assert.Contains("Failed to enumerate folder", failures[0].ToDisplayMessage());
+            Assert.Empty(EnumerationFailures.Drain());
+        }
+
+        [Fact]
         public void LocalTempPathIsNotTreatedAsARemovableDrive()
         {
             string path = Path.Combine(tempFolder, "local.txt");

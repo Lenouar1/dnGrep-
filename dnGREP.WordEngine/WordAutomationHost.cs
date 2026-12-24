@@ -207,6 +207,11 @@ namespace dnGREP.Engines.Word
                     throw new InvalidOperationException("Document read failed");
                 }
 
+                if (IsProtectedViewDocument(wordDocument) || HasProtectedViewWindows())
+                {
+                    throw new InvalidOperationException(Utils.ProtectedViewWordExtractMessage);
+                }
+
                 object? range = GetProperty(wordDocument, "Content");
                 object? text = range != null ? GetProperty(range, "Text") : null;
                 string docText = Utils.CleanLineBreaks(text?.ToString() ?? string.Empty);
@@ -332,6 +337,37 @@ namespace dnGREP.Engines.Word
                 logger.Debug(ex, "Could not read Word.Application.Hwnd");
                 return 0;
             }
+        }
+
+        private bool HasProtectedViewWindows()
+        {
+            if (wordApplication == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                object? windows = GetProperty(wordApplication, "ProtectedViewWindows");
+                if (windows == null)
+                {
+                    return false;
+                }
+
+                object? count = GetProperty(windows, "Count");
+                return Convert.ToInt32(count) > 0;
+            }
+            catch (Exception ex)
+            {
+                logger.Debug(ex, "Could not read Word.Application.ProtectedViewWindows");
+                return false;
+            }
+        }
+
+        private static bool IsProtectedViewDocument(object wordDocument)
+        {
+            string typeName = wordDocument.GetType().Name;
+            return typeName.Contains("ProtectedView", StringComparison.OrdinalIgnoreCase);
         }
 
         private object? OpenDocument(string path, bool readOnly)

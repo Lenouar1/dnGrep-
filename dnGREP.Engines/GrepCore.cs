@@ -262,9 +262,11 @@ namespace dnGREP.Common
             {
                 // GetFileListEx is a lazy iterator. Checking removable drives and then searching
                 // must not walk a USB stick twice, and must not search a second, different listing.
+                EnumerationFailures.Clear();
                 IReadOnlyList<string> fileList = MaterializeSearchFiles(files);
+                ReportEnumerationFailures(searchPattern);
                 int maxParallel = GetSearchMaxDegreeOfParallelism(
-                    GrepSettings.Instance.Get<int>(GrepSettings.Key.MaxDegreeOfParallelism), fileList);
+                    GrepSettings.Instance.Get<int>(GrepSettings.Key.MaxDegreeOfParallelism), fileList, pauseCancelToken);
 
                 if (SearchParams.SearchParallel)
                 {
@@ -349,9 +351,11 @@ namespace dnGREP.Common
 
             try
             {
+                EnumerationFailures.Clear();
                 IReadOnlyList<string> fileList = MaterializeSearchFiles(files);
+                ReportEnumerationFailures(searchPatterns.Length > 0 ? searchPatterns[0] : string.Empty);
                 int maxParallel = GetSearchMaxDegreeOfParallelism(
-                    GrepSettings.Instance.Get<int>(GrepSettings.Key.MaxDegreeOfParallelism), fileList);
+                    GrepSettings.Instance.Get<int>(GrepSettings.Key.MaxDegreeOfParallelism), fileList, pauseCancelToken);
 
                 if (SearchParams.SearchParallel)
                 {
@@ -421,7 +425,9 @@ namespace dnGREP.Common
 
             try
             {
+                EnumerationFailures.Clear();
                 IReadOnlyList<string> fileList = MaterializeSearchFiles(files);
+                ReportEnumerationFailures(searchPattern);
                 foreach (string filePath in fileList)
                 {
                     string fileName = Path.GetFileName(filePath);
@@ -478,16 +484,27 @@ namespace dnGREP.Common
         /// Resolves parallel search width. Removable drives are capped at
         /// <see cref="RemovableDriveMaxParallelism"/> even when the global setting is unbounded.
         /// </summary>
-        public static int GetSearchMaxDegreeOfParallelism(int configuredMax, IEnumerable<string>? files)
+        public static int GetSearchMaxDegreeOfParallelism(int configuredMax, IEnumerable<string>? files,
+            PauseCancelToken pauseCancelToken = default)
         {
             int maxParallel = configuredMax == -1 ? -1 : Math.Max(1, configuredMax);
-            if (Utils.AnyPathOnRemovableDrive(files) &&
+            if (Utils.AnyPathOnRemovableDrive(files, pauseCancelToken) &&
                 (maxParallel < 0 || maxParallel > RemovableDriveMaxParallelism))
             {
                 maxParallel = RemovableDriveMaxParallelism;
             }
 
             return maxParallel;
+        }
+
+        private void ReportEnumerationFailures(string searchPattern)
+        {
+            foreach (EnumerationFailures.Failure failure in EnumerationFailures.Drain())
+            {
+                GrepSearchResult result = new(failure.Path, searchPattern, failure.ToDisplayMessage(), false);
+                AddSearchResult(result);
+                ProcessedFile?.Invoke(this, new ProgressStatus(false, processedFilesCount, foundFilesCount, [result], failure.Path));
+            }
         }
 
         /// <summary>

@@ -1173,6 +1173,8 @@ namespace dnGREP.Common
                 yield break;
             }
 
+            EnumerationFailures.Clear();
+
 #pragma warning disable CA1868
             // Hash set to ensure file name uniqueness
             HashSet<string> matches = [];
@@ -2858,6 +2860,11 @@ namespace dnGREP.Common
         /// <summary>
         /// Builds a plugin cache file name. Returns empty when a required full-file hash fails.
         /// </summary>
+        public static string GetPluginCacheFileName(string filePath, PauseCancelToken pauseCancelToken, bool shortName = false)
+        {
+            return RunSlowMediaIo(filePath, pauseCancelToken, () => GetPluginCacheFileName(filePath, shortName));
+        }
+
         public static string GetPluginCacheFileName(string filePath, bool shortName = false)
         {
             if (string.IsNullOrEmpty(filePath))
@@ -2885,6 +2892,16 @@ namespace dnGREP.Common
         /// Builds a plugin cache file name for an archive entry stream.
         /// Returns empty when a required full-file hash fails.
         /// </summary>
+        public static string GetPluginCacheFileName(Stream? stream, FileData fileData, PauseCancelToken pauseCancelToken, bool shortName = false)
+        {
+            if (fileData == null)
+            {
+                return string.Empty;
+            }
+
+            return RunSlowMediaIo(fileData.FullName, pauseCancelToken, () => GetPluginCacheFileName(stream, fileData, shortName));
+        }
+
         public static string GetPluginCacheFileName(Stream? stream, FileData fileData, bool shortName = false)
         {
             if (fileData == null)
@@ -2903,6 +2920,62 @@ namespace dnGREP.Common
             }
 
             return GetTempTextFileName(stream, fileData.FullName, shortName);
+        }
+
+        public static bool HasMarkOfTheWeb(string? filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !OperatingSystem.IsWindows())
+            {
+                return false;
+            }
+
+            try
+            {
+                string zonePath = filePath + ":Zone.Identifier";
+                if (!File.Exists(zonePath))
+                {
+                    return false;
+                }
+
+                string zoneText = File.ReadAllText(zonePath);
+                return zoneText.Contains("ZoneId=3", StringComparison.OrdinalIgnoreCase) ||
+                    zoneText.Contains("ZoneId=4", StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+            {
+                return false;
+            }
+        }
+
+        public static bool IsEmptyExtractedText(string? text)
+        {
+            return string.IsNullOrWhiteSpace(text);
+        }
+
+        public const string EmptyWordExtractMessage = "Word text extraction returned no text";
+        public const string ProtectedViewWordExtractMessage = "Word opened the file in Protected View or blocked by Mark of the Web";
+
+        private static T RunSlowMediaIo<T>(string? path, PauseCancelToken pauseCancelToken, Func<T> work)
+        {
+            pauseCancelToken.WaitWhilePausedOrThrowIfCancellationRequested();
+
+            bool slowMedia;
+            try
+            {
+                slowMedia = ExtractionGuard.Run(() => IsPathOnRemovableDrive(path), pauseCancelToken);
+            }
+            catch (TimeoutException)
+            {
+                // A stalled volume query is treated as slow media so the hash/open itself is also bounded.
+                slowMedia = true;
+            }
+
+            if (!slowMedia)
+            {
+                return work();
+            }
+
+            return ExtractionGuard.Run(work, pauseCancelToken);
         }
 
         public static bool IsPathOnRemovableDrive(string? path)
@@ -2929,7 +3002,13 @@ namespace dnGREP.Common
                 }
 
                 DriveInfo drive = new(root);
-                return drive.DriveType == DriveType.Removable;
+                if (drive.DriveType == DriveType.Removable)
+                {
+                    return true;
+                }
+
+                // Some USB flash drives are reported as fixed disks.
+                return UsbVolume.IsUsbRoot(root);
             }
             catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
             {
@@ -2937,7 +3016,7 @@ namespace dnGREP.Common
             }
         }
 
-        public static bool AnyPathOnRemovableDrive(IEnumerable<string>? paths)
+        public static bool AnyPathOnRemovableDrive(IEnumerable<string>? paths, PauseCancelToken pauseCancelToken = default)
         {
             if (paths == null)
             {
@@ -2967,7 +3046,18 @@ namespace dnGREP.Common
                         continue;
                     }
 
-                    if (IsPathOnRemovableDrive(path))
+                    bool removable;
+                    try
+                    {
+                        removable = ExtractionGuard.Run(() => IsPathOnRemovableDrive(path), pauseCancelToken);
+                    }
+                    catch (TimeoutException)
+                    {
+                        // If the volume query stalls, treat it as slow media and keep the search bounded.
+                        removable = true;
+                    }
+
+                    if (removable)
                     {
                         return true;
                     }

@@ -63,7 +63,7 @@ namespace dnGREP.Engines.Pdf
 
             // get the unique filename for this file using SHA256
             // if the same file exists multiple places in the search tree, all will use the same temp file
-            string cacheFileName = Utils.GetPluginCacheFileName(pdfFile, true);
+            string cacheFileName = Utils.GetPluginCacheFileName(pdfFile, pauseCancelToken, true);
             if (string.IsNullOrEmpty(cacheFileName))
             {
                 logger.Error(Utils.CacheHashFailedMessage + $": '{pdfFile}'");
@@ -118,7 +118,7 @@ namespace dnGREP.Engines.Pdf
 
             // get the unique filename for this file using SHA256
             // if the same file exists multiple places in the search tree, all will use the same temp file
-            string cacheFileName = Utils.GetPluginCacheFileName(input, fileData, true);
+            string cacheFileName = Utils.GetPluginCacheFileName(input, fileData, pauseCancelToken, true);
             if (string.IsNullOrEmpty(cacheFileName))
             {
                 logger.Error(Utils.CacheHashFailedMessage + $": '{fileData.FullName}'");

@@ -61,7 +61,7 @@ namespace dnGREP.Engines.Word
 
             // get the unique filename for this file using SHA256
             // if the same file exists multiple places in the search tree, all will use the same temp file
-            string cacheFileName = Utils.GetPluginCacheFileName(wordFilePath);
+            string cacheFileName = Utils.GetPluginCacheFileName(wordFilePath, pauseCancelToken);
             if (string.IsNullOrEmpty(cacheFileName))
             {
                 logger.Error(Utils.CacheHashFailedMessage + $": '{wordFilePath}'");
@@ -113,7 +113,7 @@ namespace dnGREP.Engines.Word
 
             // get the unique filename for this file using SHA256
             // if the same file exists multiple places in the search tree, all will use the same temp file
-            string cacheFileName = Utils.GetPluginCacheFileName(input, fileData);
+            string cacheFileName = Utils.GetPluginCacheFileName(input, fileData, pauseCancelToken);
             if (string.IsNullOrEmpty(cacheFileName))
             {
                 logger.Error(Utils.CacheHashFailedMessage + $": '{fileData.FullName}'");
@@ -267,8 +267,22 @@ namespace dnGREP.Engines.Word
 
             if (File.Exists(cacheFilePath))
             {
-                // it is already extracted!
-                return true;
+                string cachedText = File.ReadAllText(cacheFilePath);
+                if (!Utils.IsEmptyExtractedText(cachedText))
+                {
+                    return true;
+                }
+
+                // An empty cache entry is not a successful extract; retry instead of
+                // treating the document as searched with no matches.
+                try
+                {
+                    File.Delete(cacheFilePath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    logger.Debug(ex, "Could not delete empty Word cache file '{0}'", cacheFilePath);
+                }
             }
 
             if (!WordAutomationHost.Instance.IsWordAvailable)
@@ -276,8 +290,15 @@ namespace dnGREP.Engines.Word
                 return false;
             }
 
+            bool markOfTheWeb = Utils.HasMarkOfTheWeb(wordFilePath);
             string docText = WordAutomationHost.Instance.ExtractText(
                 wordFilePath, ApplyStringMap, pauseCancelToken, ExtractionGuard.DefaultTimeout);
+
+            if (Utils.IsEmptyExtractedText(docText))
+            {
+                string message = markOfTheWeb ? Utils.ProtectedViewWordExtractMessage : Utils.EmptyWordExtractMessage;
+                throw new InvalidOperationException(message);
+            }
 
             File.WriteAllText(cacheFilePath, docText);
             return File.Exists(cacheFilePath);

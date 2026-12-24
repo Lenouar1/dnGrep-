@@ -41,7 +41,7 @@ namespace dnGREP.Engines.OpenXml
             string cacheFilePath = string.Empty;
             if (CreatePlainTextFile)
             {
-                cacheFilePath = GetCacheFilePath(new(documentFilePath), null);
+                cacheFilePath = GetCacheFilePath(new(documentFilePath), null, pauseCancelToken);
                 if (string.IsNullOrEmpty(cacheFilePath))
                 {
                     logger.Error(Utils.CacheHashFailedMessage + $": '{documentFilePath}'");
@@ -66,7 +66,7 @@ namespace dnGREP.Engines.OpenXml
             string cacheFilePath = string.Empty;
             if (CreatePlainTextFile)
             {
-                cacheFilePath = GetCacheFilePath(fileData, input);
+                cacheFilePath = GetCacheFilePath(fileData, input, pauseCancelToken);
                 if (string.IsNullOrEmpty(cacheFilePath))
                 {
                     logger.Error(Utils.CacheHashFailedMessage + $": '{fileData.FullName}'");
@@ -95,7 +95,7 @@ namespace dnGREP.Engines.OpenXml
         private bool CreatePlainTextFile => PreviewPlainText ||
             GrepSettings.Instance.Get<bool>(GrepSettings.Key.CacheExtractedFiles);
 
-        private static string GetCacheFilePath(FileData fileData, Stream? stream)
+        private static string GetCacheFilePath(FileData fileData, Stream? stream, PauseCancelToken pauseCancelToken)
         {
             string cacheFolder = Path.Combine(Utils.GetCacheFolder(), @"dnGREP-OpenXML");
             if (!Directory.Exists(cacheFolder))
@@ -105,8 +105,8 @@ namespace dnGREP.Engines.OpenXml
             // get the unique filename for this file using SHA256
             // if the same file exists multiple places in the search tree, all will use the same temp file
             string cacheFileName = stream != null ?
-                Utils.GetPluginCacheFileName(stream, fileData) :
-                Utils.GetPluginCacheFileName(fileData.FullName);
+                Utils.GetPluginCacheFileName(stream, fileData, pauseCancelToken) :
+                Utils.GetPluginCacheFileName(fileData.FullName, pauseCancelToken);
             if (string.IsNullOrEmpty(cacheFileName))
             {
                 return string.Empty;
@@ -405,12 +405,28 @@ namespace dnGREP.Engines.OpenXml
                 if (!string.IsNullOrEmpty(cacheFilePath) && CacheFileExists(cacheFilePath))
                 {
                     text = ReadCacheFile(cacheFilePath, encoding);
+                    if (Utils.IsEmptyExtractedText(text))
+                    {
+                        text = string.Empty;
+                    }
                 }
                 else
+                {
+                    text = string.Empty;
+                }
+
+                if (Utils.IsEmptyExtractedText(text))
                 {
                     bool applyStringMap = ApplyStringMap;
                     text = ExtractWithTimeout(stream, documentFilePath, pauseCancelToken,
                         (local, token) => WordReader.ExtractWordText(local, applyStringMap, token));
+
+                    if (Utils.IsEmptyExtractedText(text))
+                    {
+                        bool markOfTheWeb = stream == null && Utils.HasMarkOfTheWeb(documentFilePath);
+                        string message = markOfTheWeb ? Utils.ProtectedViewWordExtractMessage : Utils.EmptyWordExtractMessage;
+                        throw new InvalidOperationException(message);
+                    }
 
                     if (!string.IsNullOrEmpty(cacheFilePath) && !File.Exists(cacheFilePath))
                     {

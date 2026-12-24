@@ -40,7 +40,7 @@ namespace dnGREP.Engines
 
             // get the unique filename for this file using SHA256
             // if the same file exists multiple places in the search tree, all will use the same temp file
-            string cacheFileName = Utils.GetPluginCacheFileName(filePath);
+            string cacheFileName = Utils.GetPluginCacheFileName(filePath, pauseCancelToken);
             if (string.IsNullOrEmpty(cacheFileName))
             {
                 logger.Error(Utils.CacheHashFailedMessage + $": '{filePath}'");
@@ -105,7 +105,7 @@ namespace dnGREP.Engines
 
             // get the unique filename for this file using SHA256
             // if the same file exists multiple places in the search tree, all will use the same temp file
-            string cacheFileName = Utils.GetPluginCacheFileName(input, fileData);
+            string cacheFileName = Utils.GetPluginCacheFileName(input, fileData, pauseCancelToken);
             if (string.IsNullOrEmpty(cacheFileName))
             {
                 logger.Error(Utils.CacheHashFailedMessage + $": '{fileData.FullName}'");
