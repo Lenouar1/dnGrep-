@@ -2867,7 +2867,15 @@ namespace dnGREP.Common
 
             if (UseSizeTimestampHash(filePath))
             {
-                return GetTempTextFileName(new FileData(filePath), shortName);
+                FileData fileData = new(filePath);
+                if (!fileData.Exists)
+                {
+                    // Dummy FileData uses size 0 and DateTime.MinValue, so every missing file
+                    // with the same leaf name would share one cache entry.
+                    return string.Empty;
+                }
+
+                return GetTempTextFileName(fileData, shortName);
             }
 
             return GetTempTextFileName(filePath, shortName);
@@ -2886,6 +2894,11 @@ namespace dnGREP.Common
 
             if (stream == null || UseSizeTimestampHash(fileData.FullName))
             {
+                if (!fileData.Exists)
+                {
+                    return string.Empty;
+                }
+
                 return GetTempTextFileName(fileData, shortName);
             }
 

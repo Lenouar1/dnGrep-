@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -37,6 +38,42 @@ namespace Tests
             Assert.Equal(string.Empty, Utils.HashSHA256(missing));
             Assert.Equal(string.Empty, Utils.GetTempTextFileName(missing));
             Assert.Equal(string.Empty, Utils.GetPluginCacheFileName(missing));
+        }
+
+        [Fact]
+        public void MissingFileDoesNotGetASizeTimestampCacheName()
+        {
+            HashOption original = GrepSettings.Instance.Get<HashOption>(GrepSettings.Key.CacheFileHashType);
+            try
+            {
+                GrepSettings.Instance.Set(GrepSettings.Key.CacheFileHashType, HashOption.SizeTimestamp);
+                string missing = Path.Combine(tempFolder, "missing-sized.docx");
+
+                Assert.Equal(string.Empty, Utils.GetPluginCacheFileName(missing));
+            }
+            finally
+            {
+                GrepSettings.Instance.Set(GrepSettings.Key.CacheFileHashType, original);
+            }
+        }
+
+        [Fact]
+        public void MaterializeSearchFilesEnumeratesALazyListOnce()
+        {
+            int enumerations = 0;
+            IEnumerable<string> LazyFiles()
+            {
+                enumerations++;
+                yield return Path.Combine(tempFolder, "one.docx");
+                yield return Path.Combine(tempFolder, "two.docx");
+            }
+
+            IReadOnlyList<string> files = GrepCore.MaterializeSearchFiles(LazyFiles());
+            Assert.Equal(2, files.Count);
+            Assert.Equal(1, enumerations);
+
+            _ = GrepCore.GetSearchMaxDegreeOfParallelism(-1, files);
+            Assert.Equal(1, enumerations);
         }
 
         [Fact]
@@ -103,6 +140,27 @@ namespace Tests
                 }, cts.Token, TimeSpan.FromSeconds(10)));
 
             cancelThread.Join(TimeSpan.FromSeconds(2));
+
+            int observedCancel = 0;
+            TimeoutException cooperativeTimeout = Assert.Throws<TimeoutException>(() =>
+                ExtractionGuard.Run(token =>
+                {
+                    for (int i = 0; i < int.MaxValue; i++)
+                    {
+                        if (token.IsCancellationRequested)
+                        {
+                            Interlocked.Exchange(ref observedCancel, 1);
+                            token.WaitWhilePausedOrThrowIfCancellationRequested();
+                        }
+                        Thread.Sleep(20);
+                    }
+
+                    return 0;
+                }, PauseCancelToken.None, TimeSpan.FromMilliseconds(250)));
+            Assert.Contains("timed out", cooperativeTimeout.Message, StringComparison.OrdinalIgnoreCase);
+
+            SpinWait.SpinUntil(() => Volatile.Read(ref observedCancel) == 1, TimeSpan.FromSeconds(2));
+            Assert.Equal(1, Volatile.Read(ref observedCancel));
         }
 
         [Fact]

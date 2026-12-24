@@ -31,8 +31,9 @@ namespace dnGREP.Engines.Word
         private Type? wordType;
         private object? wordApplication;
         private object? wordDocuments;
-        private int? wordProcessId;
-        private bool isLoaded;
+        private volatile int wordProcessId;
+        private volatile bool wordProcessOwned;
+        private volatile bool isLoaded;
 
         public static WordAutomationHost Instance => instance.Value;
 
@@ -70,8 +71,28 @@ namespace dnGREP.Engines.Word
                 throw new InvalidOperationException("Word automation host is shutting down.");
             }
 
+            // Queue wait is not part of the per-file timeout. Word is serialized, so a later
+            // file can sit in the queue while the previous document is still opening.
+            while (!job.Started.IsSet && !job.Done.IsSet)
+            {
+                if (pauseCancelToken.IsCancellationRequested)
+                {
+                    job.Abandoned = true;
+                    throw new OperationCanceledException(pauseCancelToken.CancellationToken);
+                }
+
+                Thread? worker = staThread;
+                if (worker == null || !worker.IsAlive)
+                {
+                    job.Abandoned = true;
+                    throw new InvalidOperationException("Word automation thread is not running.");
+                }
+
+                job.Started.Wait(200);
+            }
+
             Stopwatch elapsed = Stopwatch.StartNew();
-            while (true)
+            while (!job.Done.IsSet)
             {
                 if (pauseCancelToken.IsCancellationRequested)
                 {
@@ -83,16 +104,18 @@ namespace dnGREP.Engines.Word
                 TimeSpan remaining = timeout - elapsed.Elapsed;
                 if (remaining <= TimeSpan.Zero)
                 {
+                    if (job.Done.IsSet)
+                    {
+                        break;
+                    }
+
                     job.Abandoned = true;
                     RecoverFromStuckCom("timeout");
                     throw new TimeoutException($"Word text extraction timed out after {timeout.TotalSeconds:0} seconds");
                 }
 
                 int waitMs = (int)Math.Min(200, Math.Max(1, remaining.TotalMilliseconds));
-                if (job.Done.Wait(waitMs))
-                {
-                    break;
-                }
+                job.Done.Wait(waitMs);
             }
 
             if (job.Error != null)
@@ -135,10 +158,12 @@ namespace dnGREP.Engines.Word
                 {
                     if (job.Abandoned)
                     {
+                        job.Started.Set();
                         job.Done.Set();
                         continue;
                     }
 
+                    job.Started.Set();
                     try
                     {
                         job.Text = ExtractOnStaThread(job.FilePath, job.ApplyStringMap);
@@ -258,8 +283,55 @@ namespace dnGREP.Engines.Word
             wordDocuments = wordApplication.GetType().InvokeMember("Documents", BindingFlags.GetProperty,
                 null, wordApplication, null);
 
-            wordProcessId = FindNewWinWordProcessId(existingWordProcesses);
+            CaptureWordProcessId(existingWordProcesses);
             isLoaded = wordDocuments != null;
+        }
+
+        private void CaptureWordProcessId(HashSet<int> existingWordProcesses)
+        {
+            wordProcessId = 0;
+            wordProcessOwned = false;
+
+            int pid = TryGetWordProcessIdFromWindow();
+            if (pid == 0)
+            {
+                pid = FindNewWinWordProcessId(existingWordProcesses) ?? 0;
+            }
+
+            if (pid == 0)
+            {
+                return;
+            }
+
+            wordProcessId = pid;
+            // Do not kill a WINWORD.EXE that was already running; Word COM can attach to it.
+            wordProcessOwned = !existingWordProcesses.Contains(pid);
+        }
+
+        private int TryGetWordProcessIdFromWindow()
+        {
+            if (wordApplication == null)
+            {
+                return 0;
+            }
+
+            try
+            {
+                object? hwndValue = GetProperty(wordApplication, "Hwnd");
+                int hwnd = Convert.ToInt32(hwndValue);
+                if (hwnd == 0)
+                {
+                    return 0;
+                }
+
+                _ = GetWindowThreadProcessId(new IntPtr(hwnd), out uint processId);
+                return (int)processId;
+            }
+            catch (Exception ex)
+            {
+                logger.Debug(ex, "Could not read Word.Application.Hwnd");
+                return 0;
+            }
         }
 
         private object? OpenDocument(string path, bool readOnly)
@@ -303,22 +375,22 @@ namespace dnGREP.Engines.Word
             logger.Warn("Recovering Word automation after {0}", reason);
             KillOwnedWordProcess();
             isLoaded = false;
-            wordDocuments = null;
-            wordApplication = null;
         }
 
         private void KillOwnedWordProcess()
         {
-            int? pid = wordProcessId;
-            wordProcessId = null;
-            if (pid == null)
+            int pid = wordProcessId;
+            bool owned = wordProcessOwned;
+            wordProcessId = 0;
+            wordProcessOwned = false;
+            if (pid == 0 || !owned)
             {
                 return;
             }
 
             try
             {
-                using Process process = Process.GetProcessById(pid.Value);
+                using Process process = Process.GetProcessById(pid);
                 if (!process.HasExited &&
                     process.ProcessName.Equals("WINWORD", StringComparison.OrdinalIgnoreCase))
                 {
@@ -328,7 +400,7 @@ namespace dnGREP.Engines.Word
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
             {
-                logger.Debug(ex, "Word process {0} was already gone", pid.Value);
+                logger.Debug(ex, "Word process {0} was already gone", pid);
             }
         }
 
@@ -359,7 +431,8 @@ namespace dnGREP.Engines.Word
             wordApplication = null;
             wordDocuments = null;
             isLoaded = false;
-            wordProcessId = null;
+            wordProcessId = 0;
+            wordProcessOwned = false;
         }
 
         private static HashSet<int> GetWinWordProcessIds()
@@ -375,16 +448,25 @@ namespace dnGREP.Engines.Word
 
         private static int? FindNewWinWordProcessId(HashSet<int> existing)
         {
+            int? found = null;
             foreach (Process process in Process.GetProcessesByName("WINWORD"))
             {
                 int id = process.Id;
                 process.Dispose();
-                if (!existing.Contains(id))
+                if (existing.Contains(id))
                 {
-                    return id;
+                    continue;
                 }
+
+                if (found != null)
+                {
+                    // More than one new WINWORD appeared; do not guess which one to kill.
+                    return null;
+                }
+
+                found = id;
             }
-            return null;
+            return found;
         }
 
         private static void CloseDocument(object doc)
@@ -433,10 +515,14 @@ namespace dnGREP.Engines.Word
         [DllImport("user32.dll")]
         private static extern IntPtr DispatchMessage(ref MSG lpMsg);
 
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
         private sealed class ExtractJob(string filePath, bool applyStringMap)
         {
             public string FilePath { get; } = filePath;
             public bool ApplyStringMap { get; } = applyStringMap;
+            public ManualResetEventSlim Started { get; } = new(false);
             public ManualResetEventSlim Done { get; } = new(false);
             public string? Text { get; set; }
             public Exception? Error { get; set; }

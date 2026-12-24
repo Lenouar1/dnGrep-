@@ -133,21 +133,89 @@ namespace dnGREP.Engines.OpenXml
             return cacheFilePath;
         }
 
-        private static Stream OpenExtractStream(Stream? stream, string documentFilePath)
+        private static MemoryStream? SnapshotCallerStream(Stream? stream)
         {
             if (stream == null)
             {
-                return File.Open(documentFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                return null;
             }
 
+            // Copy before the timed extraction starts. ArchiveEngine disposes the entry
+            // stream as soon as Search returns, including after a timeout.
             MemoryStream copy = new();
-            if (stream.CanSeek)
+            try
             {
-                stream.Seek(0, SeekOrigin.Begin);
+                if (stream.CanSeek)
+                {
+                    stream.Seek(0, SeekOrigin.Begin);
+                }
+                stream.CopyTo(copy);
+                copy.Position = 0;
+                return copy;
             }
-            stream.CopyTo(copy);
-            copy.Position = 0;
-            return copy;
+            catch
+            {
+                copy.Dispose();
+                throw;
+            }
+        }
+
+        private static Stream OpenExtractStream(Stream? snapshot, string documentFilePath)
+        {
+            if (snapshot != null)
+            {
+                if (snapshot.CanSeek)
+                {
+                    snapshot.Position = 0;
+                }
+                return snapshot;
+            }
+
+            return File.Open(documentFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        }
+
+        private static T ExtractWithTimeout<T>(Stream? stream, string documentFilePath,
+            PauseCancelToken pauseCancelToken, Func<Stream, PauseCancelToken, T> extract)
+        {
+            pauseCancelToken.WaitWhilePausedOrThrowIfCancellationRequested();
+            MemoryStream? snapshot = SnapshotCallerStream(stream);
+            object gate = new();
+            bool callerReleased = false;
+            bool taskFinished = snapshot == null;
+
+            try
+            {
+                return ExtractionGuard.Run(token =>
+                {
+                    try
+                    {
+                        using Stream local = OpenExtractStream(snapshot, documentFilePath);
+                        return extract(local, token);
+                    }
+                    finally
+                    {
+                        lock (gate)
+                        {
+                            taskFinished = true;
+                            if (callerReleased)
+                            {
+                                snapshot?.Dispose();
+                            }
+                        }
+                    }
+                }, pauseCancelToken);
+            }
+            finally
+            {
+                lock (gate)
+                {
+                    callerReleased = true;
+                    if (taskFinished)
+                    {
+                        snapshot?.Dispose();
+                    }
+                }
+            }
         }
 
         private static bool CacheFileExists(string cacheFilePath)
@@ -278,13 +346,8 @@ namespace dnGREP.Engines.OpenXml
                 }
                 else
                 {
-                    Stream? excelStream = stream;
-                    string excelPath = documentFilePath;
-                    sheets = ExtractionGuard.Run(() =>
-                    {
-                        using Stream local = OpenExtractStream(excelStream, excelPath);
-                        return ExcelReader.ExtractExcelText(local, pauseCancelToken);
-                    }, pauseCancelToken);
+                    sheets = ExtractWithTimeout(stream, documentFilePath, pauseCancelToken,
+                        ExcelReader.ExtractExcelText);
 
                     int idx = 1;
                     foreach (Sheet sheet in sheets)
@@ -345,14 +408,9 @@ namespace dnGREP.Engines.OpenXml
                 }
                 else
                 {
-                    Stream? wordStream = stream;
-                    string wordPath = documentFilePath;
                     bool applyStringMap = ApplyStringMap;
-                    text = ExtractionGuard.Run(() =>
-                    {
-                        using Stream local = OpenExtractStream(wordStream, wordPath);
-                        return WordReader.ExtractWordText(local, applyStringMap, pauseCancelToken);
-                    }, pauseCancelToken);
+                    text = ExtractWithTimeout(stream, documentFilePath, pauseCancelToken,
+                        (local, token) => WordReader.ExtractWordText(local, applyStringMap, token));
 
                     if (!string.IsNullOrEmpty(cacheFilePath) && !File.Exists(cacheFilePath))
                     {
@@ -405,14 +463,9 @@ namespace dnGREP.Engines.OpenXml
                 }
                 else
                 {
-                    Stream? slideStream = stream;
-                    string slidePath = documentFilePath;
                     bool applyStringMap = ApplyStringMap;
-                    slides = ExtractionGuard.Run(() =>
-                    {
-                        using Stream local = OpenExtractStream(slideStream, slidePath);
-                        return PowerPointReader.ExtractPowerPointText(local, applyStringMap, pauseCancelToken);
-                    }, pauseCancelToken);
+                    slides = ExtractWithTimeout(stream, documentFilePath, pauseCancelToken,
+                        (local, token) => PowerPointReader.ExtractPowerPointText(local, applyStringMap, token));
 
                     if (!string.IsNullOrEmpty(cacheFilePath))
                     {

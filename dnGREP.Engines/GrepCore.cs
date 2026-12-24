@@ -256,12 +256,16 @@ namespace dnGREP.Common
             processedFilesCount = 0;
             foundFilesCount = 0;
 
-            int maxParallel = GetSearchMaxDegreeOfParallelism(
-                GrepSettings.Instance.Get<int>(GrepSettings.Key.MaxDegreeOfParallelism), files);
             int counter = 0, highWater = 0;
 
             try
             {
+                // GetFileListEx is a lazy iterator. Checking removable drives and then searching
+                // must not walk a USB stick twice, and must not search a second, different listing.
+                IReadOnlyList<string> fileList = MaterializeSearchFiles(files);
+                int maxParallel = GetSearchMaxDegreeOfParallelism(
+                    GrepSettings.Instance.Get<int>(GrepSettings.Key.MaxDegreeOfParallelism), fileList);
+
                 if (SearchParams.SearchParallel)
                 {
                     ParallelOptions po = new()
@@ -269,12 +273,12 @@ namespace dnGREP.Common
                         MaxDegreeOfParallelism = maxParallel,
                         CancellationToken = pauseCancelToken.CancellationToken
                     };
-                    Parallel.ForEach(files, po, f => Search(f, searchType, searchPattern, searchOptions,
+                    Parallel.ForEach(fileList, po, f => Search(f, searchType, searchPattern, searchOptions,
                         codePage, ref counter, ref highWater, pauseCancelToken));
                 }
                 else
                 {
-                    foreach (var file in files)
+                    foreach (var file in fileList)
                     {
                         Search(file, searchType, searchPattern, searchOptions,
                             codePage, ref counter, ref highWater, pauseCancelToken);
@@ -341,12 +345,14 @@ namespace dnGREP.Common
             processedFilesCount = 0;
             foundFilesCount = 0;
 
-            int maxParallel = GetSearchMaxDegreeOfParallelism(
-                GrepSettings.Instance.Get<int>(GrepSettings.Key.MaxDegreeOfParallelism), files);
             int counter = 0, highWater = 0;
 
             try
             {
+                IReadOnlyList<string> fileList = MaterializeSearchFiles(files);
+                int maxParallel = GetSearchMaxDegreeOfParallelism(
+                    GrepSettings.Instance.Get<int>(GrepSettings.Key.MaxDegreeOfParallelism), fileList);
+
                 if (SearchParams.SearchParallel)
                 {
                     ParallelOptions po = new()
@@ -354,12 +360,12 @@ namespace dnGREP.Common
                         MaxDegreeOfParallelism = maxParallel,
                         CancellationToken = pauseCancelToken.CancellationToken
                     };
-                    Parallel.ForEach(files, po, f => SearchMultiple(f, searchType, searchPatterns, searchOptions,
+                    Parallel.ForEach(fileList, po, f => SearchMultiple(f, searchType, searchPatterns, searchOptions,
                         codePage, ref counter, ref highWater, pauseCancelToken));
                 }
                 else
                 {
-                    foreach (var file in files)
+                    foreach (var file in fileList)
                     {
                         SearchMultiple(file, searchType, searchPatterns, searchOptions,
                             codePage, ref counter, ref highWater, pauseCancelToken);
@@ -408,14 +414,15 @@ namespace dnGREP.Common
         {
             searchResults.Clear();
 
-            if (files == null || !files.Any())
+            if (files == null)
                 return searchResults;
 
             Initialize();
 
             try
             {
-                foreach (string filePath in files)
+                IReadOnlyList<string> fileList = MaterializeSearchFiles(files);
+                foreach (string filePath in fileList)
                 {
                     string fileName = Path.GetFileName(filePath);
                     string modSearchPattern = Regex.Replace(fileName, filePatternInclude, searchPattern,
@@ -451,6 +458,20 @@ namespace dnGREP.Common
                 GrepEngineFactory.UnloadEngines();
             }
             return [.. searchResults];
+        }
+
+        /// <summary>
+        /// Copies a possibly lazy file listing so removable-drive checks and the search
+        /// itself enumerate the tree only once.
+        /// </summary>
+        public static IReadOnlyList<string> MaterializeSearchFiles(IEnumerable<string> files)
+        {
+            if (files is IReadOnlyList<string> list)
+            {
+                return list;
+            }
+
+            return [.. files];
         }
 
         /// <summary>
