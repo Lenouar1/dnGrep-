@@ -2862,7 +2862,7 @@ namespace dnGREP.Common
         /// </summary>
         public static string GetPluginCacheFileName(string filePath, PauseCancelToken pauseCancelToken, bool shortName = false)
         {
-            return RunSlowMediaIo(filePath, pauseCancelToken, () => GetPluginCacheFileName(filePath, shortName));
+            return RunSlowMediaIo(pauseCancelToken, () => GetPluginCacheFileName(filePath, shortName));
         }
 
         public static string GetPluginCacheFileName(string filePath, bool shortName = false)
@@ -2899,7 +2899,7 @@ namespace dnGREP.Common
                 return string.Empty;
             }
 
-            return RunSlowMediaIo(fileData.FullName, pauseCancelToken, () => GetPluginCacheFileName(stream, fileData, shortName));
+            return RunSlowMediaIo(pauseCancelToken, () => GetPluginCacheFileName(stream, fileData, shortName));
         }
 
         public static string GetPluginCacheFileName(Stream? stream, FileData fileData, bool shortName = false)
@@ -2958,17 +2958,102 @@ namespace dnGREP.Common
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> removableRootCache =
             new(StringComparer.OrdinalIgnoreCase);
 
-        private static T RunSlowMediaIo<T>(string? path, PauseCancelToken pauseCancelToken, Func<T> work)
+        private static T RunSlowMediaIo<T>(PauseCancelToken pauseCancelToken, Func<T> work)
         {
             pauseCancelToken.WaitWhilePausedOrThrowIfCancellationRequested();
 
-            // Classification is cached per drive root. Do not start a timeout task for every file.
-            if (!IsPathOnRemovableDrive(path))
+            // Size and timestamp metadata is cheap. A timeout task per file made USB cache
+            // hits slower than reading the stick. Extraction and file open still use the timeout.
+            return work();
+        }
+
+        /// <summary>
+        /// Returns the cache file to use. On removable media, reuse a legacy SHA-256 cache
+        /// entry when the size+timestamp name is missing, then copy it to the new name.
+        /// </summary>
+        public static string ResolvePluginCacheFilePath(string cacheFolder, string preferredCacheFileName,
+            string filePath, Stream? stream = null, bool shortName = false)
+        {
+            string preferredPath = Path.Combine(cacheFolder, preferredCacheFileName);
+            if (CacheEntryExists(preferredPath))
             {
-                return work();
+                return preferredPath;
             }
 
-            return ExtractionGuard.Run(work, pauseCancelToken);
+            if (!UseSizeTimestampHash(filePath))
+            {
+                return preferredPath;
+            }
+
+            string leafName = Path.GetFileName(filePath);
+            if (shortName && leafName.Length > 120)
+            {
+                leafName = GetUniqueString(leafName) + Path.GetExtension(leafName);
+            }
+
+            if (!LegacyCacheMayExist(cacheFolder, leafName))
+            {
+                return preferredPath;
+            }
+
+            string legacyName = stream != null ?
+                GetTempTextFileName(stream, filePath, shortName) :
+                GetTempTextFileName(filePath, shortName);
+            if (string.IsNullOrEmpty(legacyName))
+            {
+                return preferredPath;
+            }
+
+            string legacyPath = Path.Combine(cacheFolder, legacyName);
+            if (!CacheEntryExists(legacyPath))
+            {
+                return preferredPath;
+            }
+
+            try
+            {
+                if (File.Exists(legacyPath) && !File.Exists(preferredPath))
+                {
+                    File.Copy(legacyPath, preferredPath);
+                    return preferredPath;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Fall back to the legacy file for this search.
+            }
+
+            return legacyPath;
+        }
+
+        private static bool CacheEntryExists(string cacheFilePath)
+        {
+            if (File.Exists(cacheFilePath))
+            {
+                return true;
+            }
+
+            string? folder = Path.GetDirectoryName(cacheFilePath);
+            string hash = Path.GetFileNameWithoutExtension(cacheFilePath);
+            int split = hash.LastIndexOf('_');
+            if (folder == null || split < 0 || split == hash.Length - 1)
+            {
+                return false;
+            }
+
+            string suffix = hash[(split + 1)..];
+            return suffix.Length == 64 && Directory.Exists(folder) &&
+                Directory.EnumerateFiles(folder, "*" + suffix + ".txt").Any();
+        }
+
+        private static bool LegacyCacheMayExist(string cacheFolder, string leafName)
+        {
+            if (!Directory.Exists(cacheFolder) || string.IsNullOrEmpty(leafName))
+            {
+                return false;
+            }
+
+            return Directory.EnumerateFiles(cacheFolder, leafName + "_*.txt").Any();
         }
 
         public static bool IsPathOnRemovableDrive(string? path)

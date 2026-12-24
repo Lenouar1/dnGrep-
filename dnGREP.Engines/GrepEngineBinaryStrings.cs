@@ -66,7 +66,7 @@ namespace dnGREP.Engines
                 }
 
                 using FileStream input = new(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.SequentialScan);
-                return SearchStrings(input, filePath, GetCacheFilePath(cacheFileName),
+                return SearchStrings(input, filePath, GetCacheFilePath(cacheFileName, filePath),
                     searchPattern, searchType, searchOptions, pauseCancelToken);
             }
             catch (OperationCanceledException)
@@ -101,7 +101,7 @@ namespace dnGREP.Engines
                     input.Seek(0, SeekOrigin.Begin);
                 }
 
-                List<GrepSearchResult> results = SearchStrings(input, fileData.FullName, GetCacheFilePath(cacheFileName),
+                List<GrepSearchResult> results = SearchStrings(input, fileData.FullName, GetCacheFilePath(cacheFileName, fileData.FullName, input),
                     searchPattern, searchType, searchOptions, pauseCancelToken);
 
                 bool isInArchive = fileData.FullName.Contains(ArchiveDirectory.ArchiveSeparator, StringComparison.Ordinal);
@@ -126,11 +126,11 @@ namespace dnGREP.Engines
             }
         }
 
-        private static string GetCacheFilePath(string cacheFileName)
+        private static string GetCacheFilePath(string cacheFileName, string filePath, Stream? stream = null)
         {
             string cacheFolder = Path.Combine(Utils.GetCacheFolder(), CacheFolderName);
             Directory.CreateDirectory(cacheFolder);
-            return Path.Combine(cacheFolder, cacheFileName);
+            return Utils.ResolvePluginCacheFilePath(cacheFolder, cacheFileName, filePath, stream);
         }
 
         private List<GrepSearchResult> SearchStrings(Stream input, string filePath, string cacheFilePath,

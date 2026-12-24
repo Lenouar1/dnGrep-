@@ -49,7 +49,7 @@ namespace dnGREP.Engines
                     new(filePath, searchPattern, Utils.CacheHashFailedMessage, false)
                 ];
             }
-            string cacheFilePath = Path.Combine(cacheFolder, cacheFileName);
+            string cacheFilePath = Utils.ResolvePluginCacheFilePath(cacheFolder, cacheFileName, filePath);
             ExtractTextResults extracted;
             try
             {
@@ -114,7 +114,7 @@ namespace dnGREP.Engines
                     new(fileData.FullName, searchPattern, Utils.CacheHashFailedMessage, false)
                 ];
             }
-            string cacheFilePath = Path.Combine(cacheFolder, cacheFileName);
+            string cacheFilePath = Utils.ResolvePluginCacheFilePath(cacheFolder, cacheFileName, fileData.FullName, input);
 
             List<GrepSearchResult> results = [];
             ExtractTextResults extracted;

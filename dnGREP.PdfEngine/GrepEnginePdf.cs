@@ -72,7 +72,7 @@ namespace dnGREP.Engines.Pdf
                     new(pdfFile, searchPattern, Utils.CacheHashFailedMessage, false)
                 ];
             }
-            string cacheFilePath = Path.Combine(cacheFolder, cacheFileName);
+            string cacheFilePath = Utils.ResolvePluginCacheFilePath(cacheFolder, cacheFileName, pdfFile, shortName: true);
             ExtractTextResults extracted;
             try
             {
@@ -127,7 +127,7 @@ namespace dnGREP.Engines.Pdf
                     new(fileData.FullName, searchPattern, Utils.CacheHashFailedMessage, false)
                 ];
             }
-            string cacheFilePath = Path.Combine(cacheFolder, cacheFileName);
+            string cacheFilePath = Utils.ResolvePluginCacheFilePath(cacheFolder, cacheFileName, fileData.FullName, input, true);
 
             List<GrepSearchResult> results = [];
             ExtractTextResults extracted;

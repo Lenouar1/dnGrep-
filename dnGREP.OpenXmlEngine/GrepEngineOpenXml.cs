@@ -112,8 +112,8 @@ namespace dnGREP.Engines.OpenXml
                 return string.Empty;
             }
 
-            string cacheFilePath = Path.Combine(cacheFolder, cacheFileName);
-            return cacheFilePath;
+            string sourcePath = fileData.FullName;
+            return Utils.ResolvePluginCacheFilePath(cacheFolder, cacheFileName, sourcePath, stream);
         }
 
         private static string GetCacheSheetFilePath(string cacheFilePath, int number, string sheetName)

@@ -71,7 +71,7 @@ namespace dnGREP.Engines.Word
                 ];
             }
 
-            string cacheFilePath = Path.Combine(cacheFolder, cacheFileName);
+            string cacheFilePath = Utils.ResolvePluginCacheFilePath(cacheFolder, cacheFileName, wordFilePath);
             try
             {
                 // Extract text
@@ -123,7 +123,7 @@ namespace dnGREP.Engines.Word
                 ];
             }
 
-            string cacheFilePath = Path.Combine(cacheFolder, cacheFileName);
+            string cacheFilePath = Utils.ResolvePluginCacheFilePath(cacheFolder, cacheFileName, fileData.FullName, input);
 
             List<GrepSearchResult> results = [];
             if (!File.Exists(cacheFilePath))
@@ -313,7 +313,7 @@ namespace dnGREP.Engines.Word
         /// </summary>
         public void Unload()
         {
-            WordAutomationHost.Instance.Shutdown();
+            // Keep the hidden Word instance warm between searches. Process exit shuts it down.
         }
     }
 }

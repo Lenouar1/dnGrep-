@@ -48,6 +48,8 @@ namespace dnGREP.Engines.Word
                 wordType = null;
                 logger.Error(ex, "Failed to initialize Word.");
             }
+
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => Shutdown();
         }
 
         public bool IsWordAvailable => wordType != null;
