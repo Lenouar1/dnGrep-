@@ -55,11 +55,7 @@ namespace dnGREP.Common
             DirectoryEnumerationFilters fileFilters = new()
             {
                 PauseCancelToken = pauseCancelToken,
-                ErrorFilter = (errorCode, errorMessage, pathProcessed) =>
-                {
-                    logger.Error($"Find file error {errorCode}: {errorMessage} on {pathProcessed}");
-                    return true;
-                },
+                ErrorFilter = HandleEnumerationError,
                 RecursionFilter = fsei =>
                 {
                     if (fsei.IsDirectory && dontRecurseBelow.Any(p => fsei.FullPath.StartsWith(p, true, CultureInfo.CurrentCulture)))
@@ -145,11 +141,7 @@ namespace dnGREP.Common
             DirectoryEnumerationFilters fileFilters = new()
             {
                 PauseCancelToken = pauseCancelToken,
-                ErrorFilter = (errorCode, errorMessage, pathProcessed) =>
-                {
-                    logger.Error($"Find file error {errorCode}: {errorMessage} on {pathProcessed}");
-                    return true;
-                }
+                ErrorFilter = HandleEnumerationError
             };
 
 
@@ -211,11 +203,7 @@ namespace dnGREP.Common
             DirectoryEnumerationFilters fileFilters = new()
             {
                 PauseCancelToken = pauseCancelToken,
-                ErrorFilter = (errorCode, errorMessage, pathProcessed) =>
-                {
-                    logger.Error($"Find file error {errorCode}: {errorMessage} on {pathProcessed}");
-                    return true;
-                },
+                ErrorFilter = HandleEnumerationError,
 
                 RecursionFilter = fsei =>
                 {
@@ -338,6 +326,13 @@ namespace dnGREP.Common
             }
 
             return DirectoryEx.EnumerateFiles(path, fileOptions, fileFilters);
+        }
+
+        private static bool HandleEnumerationError(int errorCode, string errorMessage, string pathProcessed)
+        {
+            logger.Error($"Find file error {errorCode}: {errorMessage} on {pathProcessed}");
+            EnumerationFailures.Record(pathProcessed, errorCode, errorMessage);
+            return true;
         }
 
         private static int GetDepth(DirectoryInfo di)

@@ -2,10 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Text;
 using dnGREP.Common;
-using dnGREP.Common.IO;
 using NLog;
 using Resources = dnGREP.Localization.Properties.Resources;
 
@@ -17,50 +15,23 @@ namespace dnGREP.Engines.Word
     public class GrepEngineWord : GrepEngineBase, IGrepPluginEngine, IDisposable
     {
         private static readonly Logger logger = LogManager.GetCurrentClassLogger();
-        private bool isLoaded = false;
-        private Type? wordType;
-        private object? wordApplication;
-        private object? wordDocuments;
-
-        private readonly object MISSING_VALUE = Missing.Value;
-        private const int msoAutomationSecurityForceDisable = 3;
-        private const int wdDoNotSaveChanges = 0;
 
         #region Initialization and disposal
         public GrepEngineWord()
         {
-            try
+            if (!WordAutomationHost.Instance.IsWordAvailable)
             {
-                wordType = Type.GetTypeFromProgID("Word.Application");
-            }
-            catch (Exception ex)
-            {
-                wordType = null;
-                logger.Error(ex, "Failed to initialize Word.");
+                logger.Error("Failed to initialize Word.");
             }
         }
 
         /// <summary>
         /// Handles disposing of the object.
         /// </summary>
-        /// <history>
-        /// </history>
         public void Dispose()
         {
             GC.SuppressFinalize(this);
             Unload();
-            if (wordType != null && wordApplication != null)
-            {
-                // Close the application.
-                wordApplication.GetType().InvokeMember("Quit", BindingFlags.InvokeMethod, null,
-                    wordApplication, []);
-            }
-
-            if (wordApplication != null)
-                Marshal.ReleaseComObject(wordApplication);
-
-            wordApplication = null;
-            wordType = null;
         }
 
         /// <summary>
@@ -90,15 +61,21 @@ namespace dnGREP.Engines.Word
 
             // get the unique filename for this file using SHA256
             // if the same file exists multiple places in the search tree, all will use the same temp file
-            HashOption hashOption = GrepSettings.Instance.Get<HashOption>(GrepSettings.Key.CacheFileHashType);
-            string cacheFileName = hashOption == HashOption.SizeTimestamp ?
-                Utils.GetTempTextFileName(new FileData(wordFilePath)) :
-                Utils.GetTempTextFileName(wordFilePath);
-            string cacheFilePath = Path.Combine(cacheFolder, cacheFileName);
+            string cacheFileName = Utils.GetPluginCacheFileName(wordFilePath, pauseCancelToken);
+            if (string.IsNullOrEmpty(cacheFileName))
+            {
+                logger.Error(Utils.CacheHashFailedMessage + $": '{wordFilePath}'");
+                return
+                [
+                    new(wordFilePath, searchPattern, Utils.CacheHashFailedMessage, false)
+                ];
+            }
+
+            string cacheFilePath = Utils.ResolvePluginCacheFilePath(cacheFolder, cacheFileName, wordFilePath);
             try
             {
                 // Extract text
-                if (!ExtractText(wordFilePath, cacheFilePath) || !File.Exists(cacheFilePath))
+                if (!ExtractText(wordFilePath, cacheFilePath, pauseCancelToken) || !File.Exists(cacheFilePath))
                 {
                     logger.Error(Resources.Error_DocumentReadFailed + $": '{wordFilePath}'");
                     return
@@ -106,6 +83,10 @@ namespace dnGREP.Engines.Word
                         new(wordFilePath, searchPattern, Resources.Error_DocumentReadFailed, false)
                     ];
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                return [];
             }
             catch (Exception ex)
             {
@@ -132,11 +113,17 @@ namespace dnGREP.Engines.Word
 
             // get the unique filename for this file using SHA256
             // if the same file exists multiple places in the search tree, all will use the same temp file
-            HashOption hashOption = GrepSettings.Instance.Get<HashOption>(GrepSettings.Key.CacheFileHashType);
-            string cacheFileName = hashOption == HashOption.SizeTimestamp ?
-                Utils.GetTempTextFileName(fileData) :
-                Utils.GetTempTextFileName(input, fileName);
-            string cacheFilePath = Path.Combine(cacheFolder, cacheFileName);
+            string cacheFileName = Utils.GetPluginCacheFileName(input, fileData, pauseCancelToken);
+            if (string.IsNullOrEmpty(cacheFileName))
+            {
+                logger.Error(Utils.CacheHashFailedMessage + $": '{fileData.FullName}'");
+                return
+                [
+                    new(fileData.FullName, searchPattern, Utils.CacheHashFailedMessage, false)
+                ];
+            }
+
+            string cacheFilePath = Utils.ResolvePluginCacheFilePath(cacheFolder, cacheFileName, fileData.FullName, input);
 
             List<GrepSearchResult> results = [];
             if (!File.Exists(cacheFilePath))
@@ -147,10 +134,10 @@ namespace dnGREP.Engines.Word
                     Directory.CreateDirectory(tempFolder);
 
                 // ensure each temp file is unique, even if the file name exists elsewhere in the search tree
-                string extractFileName = Path.GetFileNameWithoutExtension(fileName) + "_" + Path.GetFileNameWithoutExtension(Path.GetRandomFileName()) + ".pdf";
-                string tempPdfFilePath = Path.Combine(tempFolder, extractFileName);
+                string extractFileName = Path.GetFileNameWithoutExtension(fileName) + "_" + Path.GetFileNameWithoutExtension(Path.GetRandomFileName()) + ".doc";
+                string tempDocFilePath = Path.Combine(tempFolder, extractFileName);
 
-                using (var fileStream = File.Create(tempPdfFilePath))
+                using (var fileStream = File.Create(tempDocFilePath))
                 {
                     input.Seek(0, SeekOrigin.Begin);
                     input.CopyTo(fileStream);
@@ -159,7 +146,7 @@ namespace dnGREP.Engines.Word
                 // Extract text
                 try
                 {
-                    if (!ExtractText(tempPdfFilePath, cacheFilePath) || !File.Exists(cacheFilePath))
+                    if (!ExtractText(tempDocFilePath, cacheFilePath, pauseCancelToken) || !File.Exists(cacheFilePath))
                     {
                         logger.Error(Resources.Error_DocumentReadFailed + $": '{fileData.FullName}'");
                         return
@@ -167,6 +154,10 @@ namespace dnGREP.Engines.Word
                             new(fileData.FullName, searchPattern, Resources.Error_DocumentReadFailed, false)
                         ];
                     }
+                }
+                catch (OperationCanceledException)
+                {
+                    return [];
                 }
                 catch (Exception ex)
                 {
@@ -267,7 +258,7 @@ namespace dnGREP.Engines.Word
             return [];
         }
 
-        private bool ExtractText(string wordFilePath, string cacheFilePath)
+        private bool ExtractText(string wordFilePath, string cacheFilePath, PauseCancelToken pauseCancelToken)
         {
             if (string.IsNullOrEmpty(cacheFilePath))
             {
@@ -276,43 +267,91 @@ namespace dnGREP.Engines.Word
 
             if (File.Exists(cacheFilePath))
             {
-                // it is already extracted!
-                return true;
+                string cachedText = File.ReadAllText(cacheFilePath);
+                if (!Utils.IsEmptyExtractedText(cachedText))
+                {
+                    return true;
+                }
             }
 
-            Load();
-            if (!isLoaded)
+            // A remembered .failed sidecar must not skip extraction. The earlier failure may
+            // have been a transient USB copy or Word open, and the text can still be in the file.
+            TryDeleteFile(cacheFilePath + ".failed");
+
+            if (!WordAutomationHost.Instance.IsWordAvailable)
             {
                 return false;
             }
 
-            // Open a given Word document as readonly
-            object? wordDocument = OpenDocument(wordFilePath, true);
-            if (wordDocument != null)
+            string extractPath = wordFilePath;
+            string? localCopy = null;
+            try
             {
-                // create range and find objects
-                object? range = GetProperty(wordDocument, "Content");
-                if (range != null)
+                if (Utils.IsPathOnRemovableDrive(wordFilePath))
                 {
-                    // create text
-                    object? text = GetProperty(range, "Text");
-                    if (text != null)
+                    localCopy = CopyRemovableDocumentToLocalTemp(wordFilePath);
+                    extractPath = localCopy;
+                }
+
+                string docText = WordAutomationHost.Instance.ExtractText(
+                    extractPath, ApplyStringMap, pauseCancelToken, ExtractionGuard.DefaultTimeout);
+
+                if (Utils.IsEmptyExtractedText(docText))
+                {
+                    bool markOfTheWeb = Utils.HasMarkOfTheWeb(wordFilePath);
+                    string message = markOfTheWeb ? Utils.ProtectedViewWordExtractMessage : Utils.EmptyWordExtractMessage;
+                    if (!markOfTheWeb)
                     {
-                        string docText = Utils.CleanLineBreaks(text.ToString() ?? string.Empty);
-
-                        if (ApplyStringMap)
-                        {
-                            StringMap subs = GrepSettings.Instance.GetSubstitutionStrings();
-                            docText = subs.ReplaceAllKeys(docText);
-                        }
-
                         File.WriteAllText(cacheFilePath, docText);
                     }
-                }
-                CloseDocument(wordDocument);
-            }
 
-            return true;
+                    throw new InvalidOperationException(message);
+                }
+
+                File.WriteAllText(cacheFilePath, docText);
+                return File.Exists(cacheFilePath);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException and not TimeoutException)
+            {
+                throw;
+            }
+            finally
+            {
+                if (localCopy != null)
+                {
+                    TryDeleteFile(localCopy);
+                }
+            }
+        }
+
+        private static string CopyRemovableDocumentToLocalTemp(string wordFilePath)
+        {
+            string tempFolder = Path.Combine(Utils.GetTempFolder(), "dnGREP-Word");
+            Directory.CreateDirectory(tempFolder);
+            string localCopy = Path.Combine(tempFolder,
+                Path.GetFileNameWithoutExtension(wordFilePath) + "_" +
+                Path.GetFileNameWithoutExtension(Path.GetRandomFileName()) +
+                Path.GetExtension(wordFilePath));
+
+            // Copy the file bytes only. Leaving Zone.Identifier behind avoids a Protected View
+            // open from the stick, and Word then reads a local file instead of USB.
+            File.Copy(wordFilePath, localCopy, overwrite: true);
+            return localCopy;
+        }
+
+        private static void TryDeleteFile(string path)
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.Debug(ex, "Could not delete temporary Word file '{0}'", path);
+            }
         }
 
         public bool Replace(string sourceFile, string destinationFile, string searchPattern, string replacePattern, SearchType searchType,
@@ -323,128 +362,12 @@ namespace dnGREP.Engines.Word
 
         public Version? FrameworkVersion => Assembly.GetAssembly(typeof(IGrepEngine))?.GetName()?.Version;
 
-        #region Private Members
-        /// <summary>
-        /// Loads Microsoft Word.
-        /// </summary>
-        private void Load()
-        {
-            try
-            {
-                if (wordType != null && !isLoaded)
-                {
-                    // load word
-                    wordApplication = Activator.CreateInstance(wordType);
-                    if (wordApplication != null)
-                    {
-                        bool visible = false;
-                        // set visible state
-                        wordApplication.GetType().InvokeMember("Visible", BindingFlags.SetProperty, null,
-                            wordApplication, new object[1] { visible });
-
-                        // set automation security
-                        wordApplication.GetType().InvokeMember("AutomationSecurity", BindingFlags.SetProperty, null,
-                            wordApplication, new object[1] { msoAutomationSecurityForceDisable });
-
-                        // get Documents Property
-                        wordDocuments = wordApplication.GetType().InvokeMember("Documents", BindingFlags.GetProperty,
-                            null, wordApplication, null);
-
-                        // if all is good, then say we are usable
-                        if (wordDocuments != null)
-                        {
-                            isLoaded = true;
-                        }
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                logger.Error(ex, "Failed to load Word and create Document.");
-            }
-
-            base.Initialize(initParams, FileFilter, PasswordService);
-        }
-
         /// <summary>
         /// Unloads Microsoft Word.
         /// </summary>
         public void Unload()
         {
-            if (wordType != null && wordApplication != null)
-            {
-                // Close the application.
-                try
-                {
-                    wordApplication.GetType().InvokeMember("Quit", BindingFlags.InvokeMethod, null,
-                        wordApplication, new object[] { wdDoNotSaveChanges });
-                }
-                catch (Exception ex)
-                {
-                    logger.Error(ex, "Failed to unload Word.");
-                }
-            }
-
-            if (wordApplication != null)
-            {
-                try
-                {
-                    Marshal.ReleaseComObject(wordApplication);
-                }
-                catch (Exception ex)
-                {
-                    logger.Error(ex, "Failed to release Word object.");
-                }
-            }
-
-            wordApplication = null;
-            isLoaded = false;
+            // Keep the hidden Word instance warm between searches. Process exit shuts it down.
         }
-
-        /// <summary>
-        /// Opens and returns the Word's document object for the given file.
-        /// </summary>
-        /// <param name="path">Full path to file.</param>
-        /// <param name="readOnly">True for readonly, False for full access.</param>
-        /// <returns>Word's Document object if success, null otherwise</returns>
-        private object? OpenDocument(string path, bool readOnly)
-        {
-            if (wordType != null && wordDocuments != null && wordDocuments != null)
-            {
-                if (path.Length > 255)  // 255 for Word!
-                    path = PathEx.GetShort83Path(path);
-
-                bool addToRecentFiles = false;
-                return wordDocuments.GetType().InvokeMember("Open", BindingFlags.InvokeMethod,
-                    null, wordDocuments, new object[4] { path, MISSING_VALUE, readOnly, addToRecentFiles });
-            }
-
-            return null;
-        }
-
-        /// <summary>
-        /// Closes the given Word Document object.
-        /// </summary>
-        /// <param name="doc">Word Document object</param>
-        private static void CloseDocument(object doc)
-        {
-            doc?.GetType().InvokeMember("Close", BindingFlags.InvokeMethod, null, doc,
-                    new object[] { wdDoNotSaveChanges });
-
-        }
-
-        /// <summary>
-        /// Gets the specified property from the given object.
-        /// </summary>
-        /// <param name="obj">Object to get property from</param>
-        /// <param name="prop">name of property to retrieve</param>
-        /// <returns>Property object</returns>
-        private static object? GetProperty(object obj, string prop)
-        {
-            return obj?.GetType().InvokeMember(prop,
-                BindingFlags.GetProperty, null, obj, []);
-        }
-
-        #endregion
     }
 }

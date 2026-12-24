@@ -1173,6 +1173,8 @@ namespace dnGREP.Common
                 yield break;
             }
 
+            EnumerationFailures.Clear();
+
 #pragma warning disable CA1868
             // Hash set to ensure file name uniqueness
             HashSet<string> matches = [];
@@ -2782,6 +2784,8 @@ namespace dnGREP.Common
             return 0xEF == b1 && 0xBB == b2 && 0xBF == b3;
         }
 
+        public const string CacheHashFailedMessage = "Failed to hash the file for the extracted-text cache";
+
         public static string GetTempTextFileName(string filePath, bool shortName = false)
         {
             if (!string.IsNullOrEmpty(filePath))
@@ -2792,7 +2796,15 @@ namespace dnGREP.Common
                     fileName = GetUniqueString(fileName) + Path.GetExtension(fileName);
                 }
 
-                return string.Concat(fileName, "_", HashSHA256(filePath), ".txt");
+                string hash = HashSHA256(filePath);
+                if (string.IsNullOrEmpty(hash))
+                {
+                    // A failed hash must not become "{name}_.txt"; that name is shared by every
+                    // unreadable file with the same leaf name.
+                    return string.Empty;
+                }
+
+                return string.Concat(fileName, "_", hash, ".txt");
             }
             return string.Empty;
         }
@@ -2806,7 +2818,13 @@ namespace dnGREP.Common
                     fileName = GetUniqueString(fileName) + Path.GetExtension(fileName);
                 }
 
-                return string.Concat(Path.GetFileName(fileName), "_", HashSHA256(stream), ".txt");
+                string hash = HashSHA256(stream);
+                if (string.IsNullOrEmpty(hash))
+                {
+                    return string.Empty;
+                }
+
+                return string.Concat(Path.GetFileName(fileName), "_", hash, ".txt");
             }
             return string.Empty;
         }
@@ -2822,6 +2840,325 @@ namespace dnGREP.Common
             {
                 return string.Empty;
             }
+        }
+
+        /// <summary>
+        /// True when plugin cache keys should use file size and last-write time.
+        /// Removable drives skip the full-file hash so a cache lookup does not reread the stick.
+        /// </summary>
+        public static bool UseSizeTimestampHash(string? filePath)
+        {
+            HashOption hashOption = GrepSettings.Instance.Get<HashOption>(GrepSettings.Key.CacheFileHashType);
+            if (hashOption == HashOption.SizeTimestamp)
+            {
+                return true;
+            }
+
+            return IsPathOnRemovableDrive(filePath);
+        }
+
+        /// <summary>
+        /// Builds a plugin cache file name. Returns empty when a required full-file hash fails.
+        /// </summary>
+        public static string GetPluginCacheFileName(string filePath, PauseCancelToken pauseCancelToken, bool shortName = false)
+        {
+            return RunSlowMediaIo(pauseCancelToken, () => GetPluginCacheFileName(filePath, shortName));
+        }
+
+        public static string GetPluginCacheFileName(string filePath, bool shortName = false)
+        {
+            if (string.IsNullOrEmpty(filePath))
+            {
+                return string.Empty;
+            }
+
+            if (UseSizeTimestampHash(filePath))
+            {
+                FileData fileData = new(filePath);
+                if (!fileData.Exists)
+                {
+                    // Dummy FileData uses size 0 and DateTime.MinValue, so every missing file
+                    // with the same leaf name would share one cache entry.
+                    return string.Empty;
+                }
+
+                return GetTempTextFileName(fileData, shortName);
+            }
+
+            return GetTempTextFileName(filePath, shortName);
+        }
+
+        /// <summary>
+        /// Builds a plugin cache file name for an archive entry stream.
+        /// Returns empty when a required full-file hash fails.
+        /// </summary>
+        public static string GetPluginCacheFileName(Stream? stream, FileData fileData, PauseCancelToken pauseCancelToken, bool shortName = false)
+        {
+            if (fileData == null)
+            {
+                return string.Empty;
+            }
+
+            return RunSlowMediaIo(pauseCancelToken, () => GetPluginCacheFileName(stream, fileData, shortName));
+        }
+
+        public static string GetPluginCacheFileName(Stream? stream, FileData fileData, bool shortName = false)
+        {
+            if (fileData == null)
+            {
+                return string.Empty;
+            }
+
+            if (stream == null || UseSizeTimestampHash(fileData.FullName))
+            {
+                if (!fileData.Exists)
+                {
+                    return string.Empty;
+                }
+
+                return GetTempTextFileName(fileData, shortName);
+            }
+
+            return GetTempTextFileName(stream, fileData.FullName, shortName);
+        }
+
+        public static bool HasMarkOfTheWeb(string? filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !OperatingSystem.IsWindows())
+            {
+                return false;
+            }
+
+            try
+            {
+                string zonePath = filePath + ":Zone.Identifier";
+                if (!File.Exists(zonePath))
+                {
+                    return false;
+                }
+
+                string zoneText = File.ReadAllText(zonePath);
+                return zoneText.Contains("ZoneId=3", StringComparison.OrdinalIgnoreCase) ||
+                    zoneText.Contains("ZoneId=4", StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+            {
+                return false;
+            }
+        }
+
+        public static bool IsEmptyExtractedText(string? text)
+        {
+            return string.IsNullOrWhiteSpace(text);
+        }
+
+        public const string EmptyWordExtractMessage = "Word text extraction returned no text";
+        public const string ProtectedViewWordExtractMessage = "Word opened the file in Protected View or blocked by Mark of the Web";
+
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> removableRootCache =
+            new(StringComparer.OrdinalIgnoreCase);
+
+        private static T RunSlowMediaIo<T>(PauseCancelToken pauseCancelToken, Func<T> work)
+        {
+            pauseCancelToken.WaitWhilePausedOrThrowIfCancellationRequested();
+
+            // Size and timestamp metadata is cheap. A timeout task per file made USB cache
+            // hits slower than reading the stick. Extraction and file open still use the timeout.
+            return work();
+        }
+
+        /// <summary>
+        /// Returns the cache file to use. On removable media, reuse a legacy SHA-256 cache
+        /// entry when the size+timestamp name is missing, then copy it to the new name.
+        /// </summary>
+        public static string ResolvePluginCacheFilePath(string cacheFolder, string preferredCacheFileName,
+            string filePath, Stream? stream = null, bool shortName = false)
+        {
+            string preferredPath = Path.Combine(cacheFolder, preferredCacheFileName);
+            if (CacheEntryExists(preferredPath))
+            {
+                return preferredPath;
+            }
+
+            if (!UseSizeTimestampHash(filePath))
+            {
+                return preferredPath;
+            }
+
+            string leafName = Path.GetFileName(filePath);
+            if (shortName && leafName.Length > 120)
+            {
+                leafName = GetUniqueString(leafName) + Path.GetExtension(leafName);
+            }
+
+            if (!LegacyCacheMayExist(cacheFolder, leafName))
+            {
+                return preferredPath;
+            }
+
+            string legacyName = stream != null ?
+                GetTempTextFileName(stream, filePath, shortName) :
+                GetTempTextFileName(filePath, shortName);
+            if (string.IsNullOrEmpty(legacyName))
+            {
+                return preferredPath;
+            }
+
+            string legacyPath = Path.Combine(cacheFolder, legacyName);
+            if (!CacheEntryExists(legacyPath))
+            {
+                return preferredPath;
+            }
+
+            try
+            {
+                if (File.Exists(legacyPath) && !File.Exists(preferredPath))
+                {
+                    File.Copy(legacyPath, preferredPath);
+                    return preferredPath;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Fall back to the legacy file for this search.
+            }
+
+            return legacyPath;
+        }
+
+        private static bool CacheEntryExists(string cacheFilePath)
+        {
+            if (File.Exists(cacheFilePath))
+            {
+                return true;
+            }
+
+            string? folder = Path.GetDirectoryName(cacheFilePath);
+            string hash = Path.GetFileNameWithoutExtension(cacheFilePath);
+            int split = hash.LastIndexOf('_');
+            if (folder == null || split < 0 || split == hash.Length - 1)
+            {
+                return false;
+            }
+
+            string suffix = hash[(split + 1)..];
+            return suffix.Length == 64 && Directory.Exists(folder) &&
+                Directory.EnumerateFiles(folder, "*" + suffix + ".txt").Any();
+        }
+
+        private static bool LegacyCacheMayExist(string cacheFolder, string leafName)
+        {
+            if (!Directory.Exists(cacheFolder) || string.IsNullOrEmpty(leafName))
+            {
+                return false;
+            }
+
+            return Directory.EnumerateFiles(cacheFolder, leafName + "_*.txt").Any();
+        }
+
+        public static bool IsPathOnRemovableDrive(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return false;
+            }
+
+            try
+            {
+                string fileSystemPath = path;
+                int archiveSeparator = fileSystemPath.IndexOf(ArchiveDirectory.ArchiveSeparator, StringComparison.Ordinal);
+                if (archiveSeparator >= 0)
+                {
+                    fileSystemPath = fileSystemPath[..archiveSeparator];
+                }
+
+                string fullPath = Path.GetFullPath(fileSystemPath);
+                string? root = Path.GetPathRoot(fullPath);
+                if (string.IsNullOrEmpty(root))
+                {
+                    return false;
+                }
+
+                return removableRootCache.GetOrAdd(root, ClassifyRemovableRoot);
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                return false;
+            }
+        }
+
+        private static bool ClassifyRemovableRoot(string root)
+        {
+            DriveInfo drive = new(root);
+            if (drive.DriveType == DriveType.Removable)
+            {
+                return true;
+            }
+
+            // Some USB flash drives are reported as fixed disks.
+            return UsbVolume.IsUsbRoot(root);
+        }
+
+        public static bool AnyPathOnRemovableDrive(IEnumerable<string>? paths, PauseCancelToken pauseCancelToken = default)
+        {
+            if (paths == null)
+            {
+                return false;
+            }
+
+            HashSet<string> checkedRoots = new(StringComparer.OrdinalIgnoreCase);
+            foreach (string path in paths)
+            {
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    string fileSystemPath = path;
+                    int archiveSeparator = fileSystemPath.IndexOf(ArchiveDirectory.ArchiveSeparator, StringComparison.Ordinal);
+                    if (archiveSeparator >= 0)
+                    {
+                        fileSystemPath = fileSystemPath[..archiveSeparator];
+                    }
+
+                    string? root = Path.GetPathRoot(Path.GetFullPath(fileSystemPath));
+                    if (string.IsNullOrEmpty(root) || !checkedRoots.Add(root))
+                    {
+                        continue;
+                    }
+
+                    bool removable;
+                    if (removableRootCache.ContainsKey(root))
+                    {
+                        removable = IsPathOnRemovableDrive(path);
+                    }
+                    else
+                    {
+                        try
+                        {
+                            removable = ExtractionGuard.Run(() => IsPathOnRemovableDrive(path), pauseCancelToken);
+                        }
+                        catch (TimeoutException)
+                        {
+                            // If the volume query stalls, treat it as slow media and keep the search bounded.
+                            removable = true;
+                        }
+                    }
+
+                    if (removable)
+                    {
+                        return true;
+                    }
+                }
+                catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+                {
+                    // skip paths whose drive cannot be classified
+                }
+            }
+
+            return false;
         }
 
         public static string HashSHA256(Stream stream)

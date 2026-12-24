@@ -63,11 +63,16 @@ namespace dnGREP.Engines.Pdf
 
             // get the unique filename for this file using SHA256
             // if the same file exists multiple places in the search tree, all will use the same temp file
-            HashOption hashOption = GrepSettings.Instance.Get<HashOption>(GrepSettings.Key.CacheFileHashType);
-            string cacheFileName = hashOption == HashOption.SizeTimestamp ?
-                Utils.GetTempTextFileName(new FileData(pdfFile), true) :
-                Utils.GetTempTextFileName(pdfFile, true);
-            string cacheFilePath = Path.Combine(cacheFolder, cacheFileName);
+            string cacheFileName = Utils.GetPluginCacheFileName(pdfFile, pauseCancelToken, true);
+            if (string.IsNullOrEmpty(cacheFileName))
+            {
+                logger.Error(Utils.CacheHashFailedMessage + $": '{pdfFile}'");
+                return
+                [
+                    new(pdfFile, searchPattern, Utils.CacheHashFailedMessage, false)
+                ];
+            }
+            string cacheFilePath = Utils.ResolvePluginCacheFilePath(cacheFolder, cacheFileName, pdfFile, shortName: true);
             ExtractTextResults extracted;
             try
             {
@@ -113,11 +118,16 @@ namespace dnGREP.Engines.Pdf
 
             // get the unique filename for this file using SHA256
             // if the same file exists multiple places in the search tree, all will use the same temp file
-            HashOption hashOption = GrepSettings.Instance.Get<HashOption>(GrepSettings.Key.CacheFileHashType);
-            string cacheFileName = hashOption == HashOption.SizeTimestamp ?
-                Utils.GetTempTextFileName(fileData, true) :
-                Utils.GetTempTextFileName(input, fileName, true);
-            string cacheFilePath = Path.Combine(cacheFolder, cacheFileName);
+            string cacheFileName = Utils.GetPluginCacheFileName(input, fileData, pauseCancelToken, true);
+            if (string.IsNullOrEmpty(cacheFileName))
+            {
+                logger.Error(Utils.CacheHashFailedMessage + $": '{fileData.FullName}'");
+                return
+                [
+                    new(fileData.FullName, searchPattern, Utils.CacheHashFailedMessage, false)
+                ];
+            }
+            string cacheFilePath = Utils.ResolvePluginCacheFilePath(cacheFolder, cacheFileName, fileData.FullName, input, true);
 
             List<GrepSearchResult> results = [];
             ExtractTextResults extracted;

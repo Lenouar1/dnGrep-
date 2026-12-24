@@ -78,6 +78,7 @@
     <ProjectReference Include="..\dnGREP.Common.UI\dnGREP.Common.UI.csproj" />
     <ProjectReference Include="..\dnGREP.Common\dnGREP.Common.csproj" />
     <ProjectReference Include="..\dnGREP.Engines\dnGREP.Engines.csproj" />
+    <ProjectReference Include="..\dnGREP.OpenXmlEngine\dnGREP.OpenXmlEngine.csproj" />
     <ProjectReference Include="..\dnGREP.WPF\dnGREP.WPF.csproj" />
   </ItemGroup>
 

@@ -43,8 +43,8 @@ namespace dnGREP.Engines.OpenXml
             using (WordprocessingDocument doc = WordprocessingDocument.Open(stream, false))
             {
                 var body = doc.MainDocumentPart?.Document?.Body;
-                var docStyles = doc.MainDocumentPart?.StyleDefinitionsPart?.Styles?
-                    .Where(r => r is Style).Select(r => r as Style);
+                IEnumerable<Style?> docStyles = doc.MainDocumentPart?.StyleDefinitionsPart?.Styles?
+                    .Where(r => r is Style).Select(r => r as Style) ?? [];
                 var sectionMap = GetSectionMap(body);
                 SectionProperties sectionProperties = sectionMap.Peek().Item2 ?? new();
                 SectionProperties lastSectionProps = sectionMap.Last().Item2;
@@ -56,9 +56,10 @@ namespace dnGREP.Engines.OpenXml
                     wlm = new WordListManager(doc.MainDocumentPart.NumberingDefinitionsPart.Numbering);
                 }
 
-                if (body != null && docStyles != null)
+                if (body != null)
                 {
-                    ExtractText(doc, body, docStyles, sectionMap, ref sectionProperties, completedReferences, wlm, sb, pauseCancelToken);
+                    ExtractState extractState = new();
+                    ExtractText(doc, body, docStyles, sectionMap, ref sectionProperties, completedReferences, wlm, sb, extractState, pauseCancelToken);
                 }
 
                 if (doc.MainDocumentPart != null && WordExtractFootnotes)
@@ -121,11 +122,15 @@ namespace dnGREP.Engines.OpenXml
             return results;
         }
 
-        private static bool isInTableRow;
+        private sealed class ExtractState
+        {
+            public bool IsInTableRow;
+        }
+
         private static void ExtractText(WordprocessingDocument doc, OpenXmlElement elem,
             IEnumerable<Style?> docStyles, Queue<Tuple<Paragraph?, SectionProperties>> sectionMap,
             ref SectionProperties sectionProperties, HashSet<string> completedReferences,
-            WordListManager wlm, StringBuilder sb,
+            WordListManager wlm, StringBuilder sb, ExtractState extractState,
             PauseCancelToken pauseCancelToken)
         {
             pauseCancelToken.WaitWhilePausedOrThrowIfCancellationRequested();
@@ -146,7 +151,7 @@ namespace dnGREP.Engines.OpenXml
                 string indent = GetIndent(para, docStyles);
                 string fmtNum = wlm.GetFormattedNumber(para);
 
-                if (isInTableRow)
+                if (extractState.IsInTableRow)
                     sb.Append(indent).Append(fmtNum).Append(GetText(para, lastSectionProps, 0, pauseCancelToken)).Append('\t');
                 else
                     sb.Append(indent).Append(fmtNum).AppendLine(GetText(para, lastSectionProps, 0, pauseCancelToken));
@@ -159,26 +164,26 @@ namespace dnGREP.Engines.OpenXml
             }
             else if (elem is TableRow)
             {
-                isInTableRow = true;
+                extractState.IsInTableRow = true;
 
                 sb.Append('\t');
 
                 foreach (var child in elem)
                 {
                     ExtractText(doc, child, docStyles, sectionMap, ref sectionProperties,
-                        completedReferences, wlm, sb, pauseCancelToken);
+                        completedReferences, wlm, sb, extractState, pauseCancelToken);
                 }
 
                 sb.AppendLine();
 
-                isInTableRow = false;
+                extractState.IsInTableRow = false;
             }
             else
             {
                 foreach (var child in elem)
                 {
                     ExtractText(doc, child, docStyles, sectionMap, ref sectionProperties,
-                        completedReferences, wlm, sb, pauseCancelToken);
+                        completedReferences, wlm, sb, extractState, pauseCancelToken);
                 }
             }
         }

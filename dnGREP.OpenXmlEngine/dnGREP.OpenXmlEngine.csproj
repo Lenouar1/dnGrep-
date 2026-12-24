@@ -38,6 +38,9 @@
     </Compile>
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\dnGREP.Common\dnGREP.Common.csproj" />
     <ProjectReference Include="..\dnGREP.Engines\dnGREP.Engines.csproj" />
     <ProjectReference Include="..\dnGREP.Localization\dnGREP.Localization.csproj" />
